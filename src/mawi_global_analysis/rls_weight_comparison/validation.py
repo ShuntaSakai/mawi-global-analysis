@@ -17,7 +17,7 @@ import yaml
 from mawi_global_analysis.aguri import PINNED_AGURIM_SHA
 from mawi_global_analysis.agurim_prime.input import CONVERTER_VERSION
 from mawi_global_analysis.agurim_prime.stage import METHODS, REPO, _options, inspect_prime_lineage
-from mawi_global_analysis.config import ExperimentConfig, load_config
+from mawi_global_analysis.config import load_config, parse_saved_config
 from mawi_global_analysis.flow_length import _chunks, inspect_run
 from mawi_global_analysis.flow_stage import _validate_cached_flows
 from mawi_global_analysis.hashing import flow_generation_config, sha256_file, stable_json_hash
@@ -99,14 +99,18 @@ def _validate_run(root: Path, dataset: str, run: str, mode: str,
     if not isinstance(config.get('text'), str):
         raise ComparisonValidationError('config.text: expected saved YAML text')
     try:
-        cfg = ExperimentConfig.model_validate(yaml.safe_load(config['text']))
+        cfg = parse_saved_config(config['text'])
     except (ValueError, yaml.YAMLError) as exc:
         raise ComparisonValidationError(f'config.text: {exc}') from exc
     baseline = load_config(REPO/'configs/baseline.yaml')
     _compare('config.flow', flow_generation_config(cfg), flow_generation_config(baseline))
-    for section in ('prefix', 'analysis', 'scan', 'aguri'):
+    for section in ('prefix', 'analysis', 'scan'):
         _compare(f'config.{section}', getattr(cfg, section).model_dump(),
                  getattr(baseline, section).model_dump())
+    if cfg.aguri.options == []:
+        # Earlier canonical runs inherited empty PCAP options from baseline.
+        baseline.aguri.options = []
+    _compare('config.aguri', cfg.aguri.model_dump(), baseline.aguri.model_dump())
 
     caches = _object(manifest.get('cache'), 'cache')
     cache_ref = _object(caches.get('agurim_prime'), 'cache.agurim_prime')

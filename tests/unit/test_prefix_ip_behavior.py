@@ -44,7 +44,9 @@ def rows(path):
         return list(csv.DictReader(f))
 
 def test_fixed_cohort_direction_ports_and_host_counts(run):
-    out=aggregate(run)
+    from mawi_global_analysis.prefix_ip_behavior import aggregate_run
+
+    out=aggregate_run(*run[:3], output_dir=run[0]/'behavior')
     table={(r['prefix'],r['ip'],r['group']):r for r in rows(out/'prefix_ip_behavior.csv')}
     a=table['192.0.2.0/24','192.0.2.2','Raw']
     assert (int(a['sent_packets']),int(a['received_packets'])) == (1,1)
@@ -105,7 +107,8 @@ def test_protect_output_and_manifest_identity(run):
 
 def test_prefix_count_must_match_before_publication(run):
     from mawi_global_analysis.prefix_ip_behavior import aggregate_run
-    with pytest.raises(ValueError,match='prefix'): aggregate_run(*run[:3],output_dir=run[0]/'behavior')
+    with pytest.raises(ValueError, match='prefix'):
+        aggregate_run(*run[:3], output_dir=run[0]/'behavior', expected_prefix_count=18)
     assert not (run[0]/'behavior').exists()
 
 def dashboard(run):

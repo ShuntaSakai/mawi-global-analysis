@@ -15,8 +15,7 @@ def main(argv=None):
     run.add_argument('--mode',choices=ALL_MODES,required=True);run.add_argument('--threshold',type=int,default=1)
     run.add_argument('--disable-heuristics',type=int,default=0);run.add_argument('--max-hashentries',type=int,default=1000000)
     run.add_argument('--chunksize',type=int,default=100000);run.add_argument('--json',action='store_true')
-    compare=commands.add_parser('compare',help='Validate three two-stage runs and export exact CSV/JSON data',
-                                epilog='For HTML dashboards, use mawi_global_analysis.aguri_selection_comparison v2 with --run-c-packet and --run-c-flow.')
+    compare=commands.add_parser('compare',help='Validate three two-stage runs and export exact CSV/JSON data')
     compare.add_argument('--root',type=Path,required=True);compare.add_argument('--dataset',required=True)
     for mode in ('packet','byte','flow'):compare.add_argument('--'+mode+'-run',required=True)
     action=compare.add_mutually_exclusive_group(required=True);action.add_argument('--validate-only',action='store_true');action.add_argument('--output-dir',type=Path)

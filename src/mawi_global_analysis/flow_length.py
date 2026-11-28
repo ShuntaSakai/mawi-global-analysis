@@ -18,9 +18,8 @@ import tempfile
 from typing import Any
 
 import pandas as pd
-import yaml
 
-from mawi_global_analysis.config import ExperimentConfig, load_config
+from mawi_global_analysis.config import load_config, parse_saved_config
 from mawi_global_analysis.flow_stage import FLOW_COLUMNS, FLOW_SCHEMA_VERSION
 from mawi_global_analysis.hashing import flow_fingerprint, flow_generation_config, sha256_file
 from mawi_global_analysis.host_counts import HOST_COUNT_DEFINITION, summarize_host_counts, validate_host_counts
@@ -152,12 +151,11 @@ def inspect_run(root: Path, dataset_id: str, run_name: str, *,
     text = config['text']
     if hashlib.sha256(text.encode('utf-8')).hexdigest() != config.get('hash'):
         raise ValueError('saved config hash mismatch')
-    cfg = ExperimentConfig.model_validate(yaml.safe_load(text))
+    cfg = parse_saved_config(text)
     expected = load_config(CONFIG_PATH)
     if raw_only:
         baseline = load_config(CONFIG_PATH.with_name('baseline.yaml'))
-        if (cfg.experiment.name == 'paper_legacy' or cfg.prefix != baseline.prefix
-                or cfg.analysis != baseline.analysis):
+        if cfg.prefix != baseline.prefix or cfg.analysis != baseline.analysis:
             raise ValueError('Raw /24 analysis requires corrected IPv4 src_or_dst prefix settings')
     else:
         if cfg.experiment.name != 'scan_source_driven_removal':
@@ -165,7 +163,9 @@ def inspect_run(root: Path, dataset_id: str, run_name: str, *,
         for section in ('flow', 'prefix', 'scan', 'analysis'):
             if getattr(cfg, section) != getattr(expected, section):
                 raise ValueError(f'{section} settings differ from configs/scan_source_driven_removal.yaml')
-        if cfg.aguri.options != expected.aguri.options:
+        # Saved scan runs may predate the BPF requirement. This loader only
+        # reads their recorded selection and never runs Aguri.
+        if cfg.aguri.options not in ([], expected.aguri.options):
             raise ValueError('aguri options differ from scan_source_driven_removal')
     artifacts = manifest.get('artifacts')
     if not isinstance(artifacts, dict):

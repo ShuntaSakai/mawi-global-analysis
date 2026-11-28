@@ -20,6 +20,8 @@ import pandas as pd
 from mawi_global_analysis.aguri import (
     AGURI_CANDIDATE_COLUMNS,
     inspect_aguri_cache,
+    recorded_aguri_cache_is_valid,
+    require_pcap_selector_filter,
     run_aguri_stage,
 )
 from mawi_global_analysis.config import ExperimentConfig, load_config
@@ -32,9 +34,7 @@ from mawi_global_analysis.membership import MEMBERSHIP_COLUMNS, build_membership
 from mawi_global_analysis.models import InputContext
 from mawi_global_analysis.prefix import (
     CORRECTED_LEDGER_COLUMNS,
-    LEGACY_OUTPUT_COLUMNS,
     run_corrected_prefix_stage,
-    run_legacy_prefix_stage,
 )
 from mawi_global_analysis.scan_labels import (
     FLOW_LABEL_COLUMNS,
@@ -69,6 +69,7 @@ M0_M4_STAGES = (
     "prefixes",
     "membership",
 )
+PCAP_SELECTION_STAGES = frozenset(("aguri", "prefixes", "membership"))
 SCAN_STATS_SCHEMA_VERSION = "scan-stats-v3"
 SCAN_STATS_CAPTURE_ANCHOR = "raw_first_packet_timestamp"
 SCAN_LABEL_SCHEMA_VERSION = "scan-labels-v3"
@@ -89,22 +90,6 @@ FORCE_INVALIDATES = {
     "scan-labels": frozenset(("scan-labels",)),
     "prefixes": frozenset(("prefixes", "membership")),
     "membership": frozenset(("membership",)),
-}
-LEGACY_STAGE_DEPENDENCIES = {
-    "input": (),
-    "flows": ("input",),
-    "aguri": ("input",),
-    "scan-stats": ("flows",),
-    "scan-labels": ("flows", "scan-stats"),
-    "prefixes": ("flows", "aguri"),
-}
-LEGACY_FORCE_INVALIDATES = {
-    "input": frozenset(("input", "flows", "aguri", "scan-stats", "scan-labels", "prefixes")),
-    "flows": frozenset(("flows", "scan-stats", "scan-labels", "prefixes")),
-    "aguri": frozenset(("aguri", "prefixes")),
-    "scan-stats": frozenset(("scan-stats", "scan-labels")),
-    "scan-labels": frozenset(("scan-labels",)),
-    "prefixes": frozenset(("prefixes",)),
 }
 DOWNSTREAM_RUN_RECORDS = {
     "flows": {
@@ -163,15 +148,6 @@ class InputResolution:
     stage_status: str
 
 
-def run_legacy_prefixes(
-    flows_path: Path, aguri_path: Path, config_path: Path, output_path: Path
-) -> Path:
-    """Execute the paper-legacy prefixes stage from its upstream CSV artifacts."""
-    return run_legacy_prefix_stage(
-        flows_path, aguri_path, load_config(config_path), output_path
-    )
-
-
 def run_pipeline(args: argparse.Namespace) -> int:
     """Execute the implemented M0--M4 DAG or print a non-mutating plan.
 
@@ -185,7 +161,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
     config = load_config(config_path)
     run_name = args.run_name or config.experiment.name
     selected_stages = _selected_stages(args, config)
-    forced_stages = _forced_stages(args.force, config)
+    uses_selection = not PCAP_SELECTION_STAGES.isdisjoint(selected_stages)
+    if uses_selection:
+        require_pcap_selector_filter(config.aguri.options)
+    forced_stages = _forced_stages(args.force)
     _ensure_forced_stages_are_selected(forced_stages, selected_stages)
     provisional_paths = _provisional_run_paths(args, run_name)
     manifest: RunManifest | None = None
@@ -230,7 +209,9 @@ def run_pipeline(args: argparse.Namespace) -> int:
 
     if args.dry_run:
         dry_run_artifacts = _existing_artifacts(existing, config, context)
-        _add_valid_dataset_cache_artifacts(dry_run_artifacts, context, config)
+        _add_valid_dataset_cache_artifacts(
+            dry_run_artifacts, context, config, selected_stages
+        )
         if context.sha256 and context.path.is_file():
             dry_run_artifacts["input"] = context.path
         for stage in selected_stages:
@@ -239,7 +220,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     stage, selected_stages, dry_run_artifacts, config, existing, context
                 )
         for stage, decision in _planned_decisions(
-            selected_stages, forced_stages, context, config, paths, existing
+            selected_stages, forced_stages, context, config, paths, existing, dry_run_artifacts
         ):
             print(f"[{decision.upper()}] {stage}")
         return 0
@@ -261,7 +242,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
         )
         manifest.record_stage("input", "running")
     artifacts = _existing_artifacts(existing, config, context)
-    _add_valid_dataset_cache_artifacts(artifacts, context, config)
+    _add_valid_dataset_cache_artifacts(artifacts, context, config, selected_stages)
     current_stage = "input"
     effective_forced_stages = set(forced_stages)
     try:
@@ -311,11 +292,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     existing, "flows", flow_artifact_producer
                 ):
                     _deactivate_excluded_downstream_records(
-                        manifest, "flows", config, selected_stages
+                        manifest, "flows", selected_stages
                     )
                     effective_forced_stages.update(
                         {"scan-stats", "scan-labels", "membership"}
-                        | ({"prefixes"} if _is_legacy(config) else set())
                     )
             elif stage == "aguri":
                 aguri_cache = _inspect_aguri_cache_if_available(context, config)
@@ -347,7 +327,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     existing, "aguri_candidates", aguri_artifact_producer
                 ):
                     _deactivate_excluded_downstream_records(
-                        manifest, "aguri", config, selected_stages
+                        manifest, "aguri", selected_stages
                     )
                     effective_forced_stages.update({"prefixes", "membership"})
             elif stage == "scan-stats":
@@ -408,7 +388,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                     else _scan_stats_cache_metadata(context, config),
                 )
                 _deactivate_excluded_downstream_records(
-                    manifest, "scan-stats", config, selected_stages
+                    manifest, "scan-stats", selected_stages
                 )
             elif stage == "scan-labels":
                 if stage in effective_forced_stages or not _valid_scan_label_artifact(
@@ -446,17 +426,12 @@ def run_pipeline(args: argparse.Namespace) -> int:
             elif stage == "prefixes":
                 aguri_path = artifacts["aguri"]
                 prefix_producer = _prefix_artifact_producer(
-                    context, config, aguri_path, code_identity
+                    aguri_path, code_identity
                 )
                 if stage in effective_forced_stages or not _valid_run_artifact(
-                    paths.prefixes, existing, "prefixes", config, prefix_producer
+                    paths.prefixes, existing, "prefixes", prefix_producer
                 ):
-                    if _is_legacy(config):
-                        run_legacy_prefix_stage(
-                            artifacts["flows"], aguri_path, config, paths.prefixes
-                        )
-                    else:
-                        run_corrected_prefix_stage(aguri_path, config, paths.prefixes)
+                    run_corrected_prefix_stage(aguri_path, config, paths.prefixes)
                     stage_status = "completed"
                 else:
                     stage_status = "reused"
@@ -472,14 +447,14 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 )
                 if stage_status == "completed":
                     _deactivate_excluded_downstream_records(
-                        manifest, "prefixes", config, selected_stages
+                        manifest, "prefixes", selected_stages
                     )
             elif stage == "membership":
                 membership_producer = _membership_artifact_producer(
                     context, config, paths.prefixes, code_identity
                 )
                 if stage in effective_forced_stages or not _valid_run_artifact(
-                    paths.membership, existing, "membership", config, membership_producer
+                    paths.membership, existing, "membership", membership_producer
                 ):
                     _write_membership(
                         artifacts["flows"], artifacts["prefixes"], paths.membership
@@ -510,12 +485,10 @@ def run_pipeline(args: argparse.Namespace) -> int:
 def _selected_stages(args: argparse.Namespace, config: ExperimentConfig) -> tuple[str, ...]:
     """Convert an inclusive CLI range to the M0--M4 stages it authorizes."""
     from_stage = args.from_stage or "input"
-    to_stage = args.to_stage or ("prefixes" if _is_legacy(config) else "membership")
-    if to_stage == "manifest":
-        to_stage = "prefixes" if _is_legacy(config) else "membership"
+    to_stage = "membership" if args.to_stage in (None, "manifest") else args.to_stage
     if from_stage == "manifest":
         raise ValueError("manifest is finalized by M0--M4 runs, not executable")
-    stages = _pipeline_stages(config)
+    stages = M0_M4_STAGES
     if from_stage not in stages or to_stage not in stages:
         raise ValueError(
             f"{config.experiment.name} does not implement requested stage range "
@@ -530,25 +503,21 @@ def _selected_stages(args: argparse.Namespace, config: ExperimentConfig) -> tupl
 
 
 def _forced_stages(
-    forced: Iterable[str] | None, config: ExperimentConfig
+    forced: Iterable[str] | None,
 ) -> frozenset[str]:
     """Apply force invalidation from the explicit stage dependency table."""
     values = set(forced or ())
-    available_stages = (
-        _pipeline_stages(config)
-    )
-    invalidation = LEGACY_FORCE_INVALIDATES if _is_legacy(config) else FORCE_INVALIDATES
     if "all" in values:
-        return frozenset(available_stages)
+        return frozenset(M0_M4_STAGES)
     unsupported = values & {"manifest"}
     if unsupported:
         names = ", ".join(sorted(unsupported))
         raise ValueError(f"manifest cannot be forced as an executable stage: {names}")
     invalidated: set[str] = set()
     for stage in values:
-        if stage not in invalidation:
+        if stage not in FORCE_INVALIDATES:
             raise ValueError(f"cannot force stage: {stage}")
-        invalidated.update(invalidation[stage])
+        invalidated.update(FORCE_INVALIDATES[stage])
     return frozenset(invalidated)
 
 
@@ -649,36 +618,19 @@ def _provisional_run_paths(args: argparse.Namespace, run_name: str) -> RunPaths 
     return _run_paths(dataset_id, run_name) if dataset_id is not None else None
 
 
-def _is_legacy(config: ExperimentConfig) -> bool:
-    return config.experiment.name == "paper_legacy"
-
-
-def _pipeline_stages(config: ExperimentConfig) -> tuple[str, ...]:
-    if _is_legacy(config):
-        return ("input", "flows", "aguri", "scan-stats", "scan-labels", "prefixes")
-    return M0_M4_STAGES
-
-
 def _deactivate_excluded_downstream_records(
     manifest: RunManifest,
     stage: str,
-    config: ExperimentConfig,
     selected_stages: tuple[str, ...],
 ) -> None:
-    downstream = dict(DOWNSTREAM_RUN_RECORDS.get(stage, {}))
-    if stage == "flows" and _is_legacy(config):
-        downstream["prefixes"] = (frozenset(("prefixes",)), frozenset())
     artifacts: set[str] = set()
     caches: set[str] = set()
+    downstream = DOWNSTREAM_RUN_RECORDS.get(stage, {})
     for downstream_stage, (stage_artifacts, stage_caches) in downstream.items():
         if downstream_stage not in selected_stages:
             artifacts.update(stage_artifacts)
             caches.update(stage_caches)
     manifest.deactivate_records(artifacts=artifacts, caches=caches)
-
-
-def _stage_dependencies(config: ExperimentConfig) -> dict[str, tuple[str, ...]]:
-    return LEGACY_STAGE_DEPENDENCIES if _is_legacy(config) else STAGE_DEPENDENCIES
 
 
 def _ensure_forced_stages_are_selected(
@@ -719,7 +671,7 @@ def _existing_artifacts(
         artifact = ((existing.get("artifacts") or {}).get(manifest_name) or {})
         path = artifact.get("path")
         if isinstance(path, str) and _valid_csv_artifact(
-            Path(path), artifact.get("row_count"), _run_artifact_columns(stage_name, config)
+            Path(path), artifact.get("row_count"), _run_artifact_columns(stage_name)
         ):
             artifacts[stage_name] = Path(path)
     if context is not None and _valid_scan_stats_artifacts_from_manifest(
@@ -734,14 +686,25 @@ def _existing_artifacts(
 
 
 def _add_valid_dataset_cache_artifacts(
-    artifacts: dict[str, Path], context: InputContext, config: ExperimentConfig
+    artifacts: dict[str, Path], context: InputContext, config: ExperimentConfig,
+    selected_stages: tuple[str, ...],
 ) -> None:
     flow_valid, flow_path = _inspect_flow_cache(context, config)
     if flow_valid:
         artifacts["flows"] = flow_path
+    recorded_path = artifacts.pop("aguri", None)
+    if PCAP_SELECTION_STAGES.isdisjoint(selected_stages):
+        return
     aguri_cache = _inspect_aguri_cache_if_available(context, config)
-    if aguri_cache is not None and aguri_cache.valid:
-        artifacts["aguri"] = aguri_cache.candidates_path
+    if aguri_cache is not None:
+        if aguri_cache.valid:
+            artifacts["aguri"] = aguri_cache.candidates_path
+    elif (
+        "aguri" not in selected_stages
+        and recorded_path is not None
+        and recorded_aguri_cache_is_valid(context, config, recorded_path)
+    ):
+        artifacts["aguri"] = recorded_path
 
 
 def _require_omitted_dependencies(
@@ -754,7 +717,7 @@ def _require_omitted_dependencies(
 ) -> None:
     missing = [
         dependency
-        for dependency in _stage_dependencies(config)[stage]
+        for dependency in STAGE_DEPENDENCIES[stage]
         if dependency not in selected
         and (
             dependency not in artifacts
@@ -777,10 +740,9 @@ def _planned_decisions(
     config: ExperimentConfig,
     paths: RunPaths,
     existing: dict[str, Any] | None,
+    existing_artifacts: dict[str, Path],
 ) -> list[tuple[str, str]]:
     """Return non-mutating execute/reuse decisions for a local dry-run."""
-    existing_artifacts = _existing_artifacts(existing, config, context)
-    _add_valid_dataset_cache_artifacts(existing_artifacts, context, config)
     decisions: list[tuple[str, str]] = []
     effective_forced = set(forced)
     code_identity = _code_identity()
@@ -792,7 +754,6 @@ def _planned_decisions(
             if decision == "execute":
                 effective_forced.update(
                     {"scan-stats", "scan-labels", "membership"}
-                    | ({"prefixes"} if _is_legacy(config) else set())
                 )
         elif stage == "aguri":
             decision = "reuse" if stage not in effective_forced and "aguri" in existing_artifacts else "execute"
@@ -827,8 +788,7 @@ def _planned_decisions(
                     paths.prefixes,
                     existing,
                     "prefixes",
-                    config,
-                    _prefix_artifact_producer(context, config, aguri_path, code_identity),
+                    _prefix_artifact_producer(aguri_path, code_identity),
                 )
                 else "execute"
             )
@@ -840,7 +800,6 @@ def _planned_decisions(
                     paths.membership,
                     existing,
                     "membership",
-                    config,
                     _membership_artifact_producer(
                         context, config, paths.prefixes, code_identity
                     ),
@@ -917,11 +876,11 @@ def _record_aguri_cache(
         )
 
 
-def _run_artifact_columns(stage: str, config: ExperimentConfig) -> tuple[str, ...]:
+def _run_artifact_columns(stage: str) -> tuple[str, ...]:
     if stage == "scan-labels":
         return FLOW_LABEL_COLUMNS
     if stage == "prefixes":
-        return LEGACY_OUTPUT_COLUMNS if _is_legacy(config) else CORRECTED_LEDGER_COLUMNS
+        return CORRECTED_LEDGER_COLUMNS
     if stage == "membership":
         return MEMBERSHIP_COLUMNS
     raise ValueError(f"no run-local CSV schema registered for stage {stage!r}")
@@ -931,7 +890,6 @@ def _valid_run_artifact(
     path: Path,
     existing: dict[str, Any] | None,
     stage: str,
-    config: ExperimentConfig,
     expected_producer: dict[str, Any] | None = None,
 ) -> bool:
     artifact_name = {
@@ -941,7 +899,7 @@ def _valid_run_artifact(
     }[stage]
     artifact = ((existing or {}).get("artifacts") or {}).get(artifact_name) or {}
     is_valid = _valid_csv_artifact(
-        path, artifact.get("row_count"), _run_artifact_columns(stage, config)
+        path, artifact.get("row_count"), _run_artifact_columns(stage)
     )
     if not is_valid:
         return False
@@ -1040,26 +998,17 @@ def _valid_omitted_dependency(
             producer.get("aguri_fingerprint") == aguri_producer["aguri_fingerprint"]
             and producer.get("aguri_candidates_sha256")
             == aguri_producer["aguri_candidates_sha256"]
-            and (
-                not _is_legacy(config)
-                or producer.get("flow_fingerprint")
-                == flow_fingerprint(context.sha256, config, FLOW_SCHEMA_VERSION)
-            )
         )
     return True
 
 
 def _prefix_artifact_producer(
-    context: InputContext,
-    config: ExperimentConfig,
     aguri_path: Path,
     code_identity: dict[str, Any],
 ) -> dict[str, Any]:
     aguri_producer = _aguri_artifact_producer(aguri_path)
     return {
-        "flow_fingerprint": flow_fingerprint(context.sha256, config, FLOW_SCHEMA_VERSION)
-        if _is_legacy(config)
-        else None,
+        "flow_fingerprint": None,
         "aguri_fingerprint": aguri_producer["aguri_fingerprint"],
         "aguri_candidates_sha256": aguri_producer["aguri_candidates_sha256"],
         "code_identity": code_identity,

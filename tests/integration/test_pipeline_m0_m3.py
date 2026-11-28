@@ -16,7 +16,6 @@ ROOT = Path(__file__).parents[2]
 PCAP_PATH = ROOT / "tests" / "fixtures" / "pcaps" / "tcp_patterns.pcap"
 CANDIDATES_PATH = ROOT / "tests" / "fixtures" / "aguri" / "sample_candidates.csv"
 CONFIG_PATH = ROOT / "configs" / "baseline.yaml"
-LEGACY_CONFIG_PATH = ROOT / "configs" / "paper_legacy.yaml"
 
 
 def _args(*arguments: str):
@@ -46,7 +45,7 @@ def _stub_aguri(monkeypatch, tmp_path: Path) -> None:
 
 def _configured_aguri_command(tmp_path: Path, dataset_id: str) -> tuple[list[str], Path]:
     aguri3 = tmp_path / f"{dataset_id}-aguri3"
-    aguri3.write_text("#!/bin/sh\ncp \"$2\" \"$4\"\n", encoding="utf-8")
+    aguri3.write_text("#!/bin/sh\ncp \"$4\" \"$6\"\n", encoding="utf-8")
     aguri3.chmod(0o755)
     agurim = tmp_path / f"{dataset_id}-agurim"
     agurim.write_text(
@@ -109,6 +108,16 @@ def test_dataset_dry_run_never_downloads_a_trace(tmp_path: Path, monkeypatch) ->
     assert pipeline.run_pipeline(args) == 0
     assert not (tmp_path / "data").exists()
     assert not (tmp_path / "results").exists()
+
+
+def test_pcap_filter_is_required_only_for_selection_stages(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "unfiltered.yaml"
+    config.write_text(CONFIG_PATH.read_text().replace('["-f", "ip and (tcp or udp)"]', "[]"))
+    for flags in ((), ("--from", "prefixes", "--to", "prefixes"), ("--from", "membership")):
+        with pytest.raises(ValueError, match="aguri.options"):
+            pipeline.run_pipeline(_args("--config", str(config), "--dry-run", *flags))
+    assert pipeline.run_pipeline(_args("--config", str(config), "--to", "flows")) == 0
 
 
 @pytest.mark.parametrize("stage", ["flows", "aguri"])
@@ -721,7 +730,7 @@ def test_pipeline_reuses_a_fingerprint_valid_aguri_cache(
     """A valid dataset-wide Aguri manifest produces reuse decisions and stage history."""
     monkeypatch.chdir(tmp_path)
     aguri3 = tmp_path / "aguri3"
-    aguri3.write_text("#!/bin/sh\ncp \"$2\" \"$4\"\n", encoding="utf-8")
+    aguri3.write_text("#!/bin/sh\ncp \"$4\" \"$6\"\n", encoding="utf-8")
     aguri3.chmod(0o755)
     agurim = tmp_path / "agurim"
     agurim.write_text(
@@ -996,30 +1005,26 @@ def test_generated_aguri_supports_partial_prefixes_and_rejects_semantic_stalenes
         pipeline.run_pipeline(partial)
 
 
-def test_legacy_config_uses_legacy_prefix_stage_without_corrected_membership(
+def test_partial_selection_checks_recorded_bpf_without_installed_executables(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Paper reproduction keeps its destination-side legacy ledger isolated."""
     monkeypatch.chdir(tmp_path)
-    _stub_aguri(monkeypatch, tmp_path)
-    args = pipeline.build_parser().parse_args(
-        [
-            "--input",
-            str(PCAP_PATH),
-            "--dataset-id",
-            "legacy-fixture",
-            "--config",
-            str(LEGACY_CONFIG_PATH),
-        ]
+    command, agurim = _configured_aguri_command(tmp_path, "recorded-filter")
+    assert pipeline.run_pipeline(pipeline.build_parser().parse_args(command)) == 0
+    run_dir = tmp_path / "results" / "recorded-filter" / "baseline"
+    run = json.loads((run_dir / "run_manifest.json").read_text())
+    cache_path = Path(run["cache"]["aguri"]["manifest_path"])
+    cache = json.loads(cache_path.read_text())
+    agurim.unlink()
+    partial = pipeline.build_parser().parse_args(
+        [*command, "--from", "prefixes", "--to", "prefixes", "--dry-run"]
     )
+    assert pipeline.run_pipeline(partial) == 0
 
-    assert pipeline.run_pipeline(args) == 0
-
-    run_dir = tmp_path / "results" / "legacy-fixture" / "paper_legacy"
-    prefixes = pd.read_csv(run_dir / "prefixes.csv")
-    assert "aggregate_id" in prefixes.columns
-    assert "selected_for_analysis" not in prefixes.columns
-    assert not (run_dir / "flow_prefix_membership.csv").exists()
+    del cache["commands"][0]["argv"][1:3]
+    cache_path.write_text(json.dumps(cache))
+    with pytest.raises(pipeline.MissingUpstreamArtifactError, match="aguri"):
+        pipeline.run_pipeline(partial)
 
 
 def test_corrupted_run_local_outputs_are_regenerated_instead_of_reused(

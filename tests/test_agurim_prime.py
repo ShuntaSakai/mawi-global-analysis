@@ -166,21 +166,22 @@ def test_raw_pcap_and_canonical_conditions_generate_comparable_raw_views(canonic
     args=pipeline.build_parser().parse_args(['--input',str(PCAP),'--dataset-id','fixture',
         '--config',str(cfgpath),'--run-name','raw-pcap'])
     assert pipeline.run_pipeline(args)==0
-    old=analyze_agurim_run(root,'fixture','raw-pcap')
+    raw_view=analyze_agurim_run(root,'fixture','raw-pcap')
     paths={mode:prime().run_prime(root,'fixture',f'canonical-{mode}',flows,binary,mode=mode)
            for mode in ('flow','byte','packet','unit-packet')}
     views={mode:analyze_agurim_run(root,'fixture',f'canonical-{mode}') for mode in paths}
-    assert old['method']=='agurim'
-    assert old['references'][1]==views['flow']['references'][1]
-    assert old['histogram_spec']==views['flow']['histogram_spec']
-    # Canonical CSV has six IPv4 flows, including both directions. Raw Aguri
-    # represents packet directions separately and also observes the IPv6 flow.
+    assert raw_view['method']=='agurim'
+    assert raw_view['references'][1]==views['flow']['references'][1]
+    assert raw_view['histogram_spec']==views['flow']['histogram_spec']
+    # Both selectors cover the fixture's IPv4 TCP/UDP packets. The PCAP
+    # selector keeps packet directions, while canonical rows combine both sides.
     raw_candidates=pd.read_csv(root/'data/fixture/processed/aguri'/
         json.loads((root/'results/fixture/raw-pcap/run_manifest.json').read_text())['cache']['aguri']['fingerprint']/'aguri_candidates.csv')
     canonical_candidates=pd.read_csv(json.loads(paths['packet'].read_text())['artifacts']['agurim_prime_candidates']['path'])
-    assert (raw_candidates.src_prefix.str.contains(':')|raw_candidates.dst_prefix.str.contains(':')).any()
+    assert not (raw_candidates.src_prefix.str.contains(':')|raw_candidates.dst_prefix.str.contains(':')).any()
     assert not (canonical_candidates.src_prefix.str.contains(':')|canonical_candidates.dst_prefix.str.contains(':')).any()
-    assert raw_candidates.packets.astype(int).sum()>canonical_candidates.discounted_packets.astype(int).sum()
+    assert raw_candidates.packets.astype(int).sum()==canonical_candidates.discounted_packets.astype(int).sum()==13
+    assert len(raw_candidates)>len(canonical_candidates)
     assert views['flow']['provenance']['normalized_prefixes']==views['unit-packet']['provenance']['normalized_prefixes']
     assert export_dashboard(root,'fixture','raw-pcap',root/'views/agurim-24-raw.html').is_file()
     assert export_dashboard(root,'fixture','canonical-flow',root/'views/agurim-prime-24-raw.html').is_file()

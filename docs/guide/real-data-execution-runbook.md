@@ -1,4 +1,4 @@
-# Post-M7 real-data execution runbook
+# Real-data execution runbook
 
 このRunbookは、M0〜M7まで実装済みのパイプラインを、十分なローカルストレージを持つ研究室PCで実データ検証するための実行順序を記録する。ここでの実行は再現性とE2E健全性の検証であり、結果の科学的解釈を自動的に確定するものではない。
 
@@ -6,12 +6,12 @@
 >
 > `202604081400` はこのMacでダウンロード可能だが、canonical `flows.csv` の生成中にローカル容量を超える。これは実装失敗ではなく、実行環境のストレージ制約である。本Runbookでは、十分な容量を持つ研究室PCでのみ実データ処理を開始する。
 
-## 1. 現在の実装状況（M0〜M7）
+## 1. 現在の実装状況
 
 現在、以下の能力は実装済みである。
 
 - PCAPからTCP/UDP双方向5-tupleのcanonical flowを生成し、`flows.csv` をデータセット共有キャッシュとして保存する。
-- Aguriからprefix候補を抽出する。
+- Aguri3 へ `-f 'ip and (tcp or udp)'` を渡し、IPv4 TCP/UDP パケットから Prefix 候補を抽出する。
 - corrected IPv4 prefix選択（`src_prefix` と `dst_prefix` の候補和集合、より広いprefix優先、`/24`以上、top-kなし）と、`src_ip OR dst_ip` membershipを生成する。native prefixと真に再計算したnormalized `/24` の両方を保持する。
 - 閾値なしのsource-window scan統計とsource summaryを生成する。
 - Strict evidenceによるscan-like source検出を行う。
@@ -27,6 +27,11 @@
 ## 2. 実行時に守る科学的意味論
 
 ### Prefix
+
+PCAP 選定では各設定の `aguri.options` に指定された BPF が必須です。BPF は Aguri3 の
+argv と Aguri キャッシュの fingerprint に含まれます。`aguri_manifest.json` の
+`commands[0].argv` と `options` で確認できます。canonical flow の生成条件は従来どおりなので、
+fingerprint が一致する flow キャッシュは再利用できます。
 
 main comparisonでは、Raw trafficから一度だけ選んだprefix setを固定する。
 
@@ -217,6 +222,13 @@ configのexperiment nameは`baseline`なので、run-local出力は `results/202
 
 artifactの最終的なpathとrow countは、推測せずmanifestの`artifacts`をsource of truthとして確認する。既存runと入力/config identityが異なる場合、同じrun nameは上書きされず失敗する。
 
+BPF がない時期に作った同名 run が残っている場合は、たとえば `--run-name baseline-ipv4-tcp-udp`
+を指定してください。scan 系も同様に別名を使えます。その場合は Notebook の
+`MAWI_RUN_NAME` や context の `--source-run` に実際の名前を渡します。
+バッチで同名衝突を避けるには、設定のコピーで `experiment.name` を変え、新しい
+`--batch-name` を指定します。Notebook 06 やフロー長ダッシュボード向けの run は、
+設定の実験名を維持し、単発実行時に `--run-name` を指定します。
+
 ## 8. scan-source-driven実行
 
 次に、暫定3/2を含むsource-driven removal configを実行する。
@@ -341,6 +353,9 @@ Run Allで、datasetごと・conditionごとに少なくとも次を確認する
 このworkflowは、`scan_source_driven_removal` の15分subcapture runでBroad除外後に残った
 one-packet flowを、同じDITL匿名化domainのfull captureに限定して観測する。full 24h captureは
 canonical flow化せず、対象tuple/reverse contextをstreamingで探索する。
+daily trace と DITL の匿名化アドレスは対応づけない。
+抽出器は PCAP・gzip PCAP・PCAPNG から、時刻オフセット付きの区間 `[start, end)`
+を標準 PCAP に書き出し、入出力ハッシュと抽出区間を `window_manifest.json` に記録する。
 
 事前にfull DITL capture、15分subcapture、canonical flow cache、run-local artifact、context artifactを
 置ける容量を確認する。正確な必要容量は未確立であるためGB数を推測しない。15分抽出元のfull DITLと

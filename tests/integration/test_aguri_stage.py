@@ -13,12 +13,27 @@ from mawi_global_analysis.models import InputContext
 
 
 PCAP_PATH = Path("tests/fixtures/pcaps/tcp_patterns.pcap")
+BPF = ["-f", "ip and (tcp or udp)"]
+
+
+@pytest.mark.parametrize("options", [
+    [], ["-f", "tcp"], [*BPF, "-fip"], [*BPF, "--"],
+    [*BPF, "-Ien0"], [*BPF, "capture.pcap"], [*BPF, "-t"],
+])
+def test_aguri_rejects_options_that_can_bypass_the_pcap_contract(tmp_path, options) -> None:
+    cfg = load_config(Path("configs/baseline.yaml"))
+    cfg.aguri.options = options
+    ctx = InputContext("fixture", PCAP_PATH, sha256_file(PCAP_PATH), PCAP_PATH.stat().st_size)
+
+    with pytest.raises(ValueError, match="aguri.options"):
+        run_aguri_stage(ctx, cfg, root=tmp_path)
+    assert not (tmp_path / "data").exists()
 
 
 def test_run_aguri_stage_caches_normalized_candidates_and_provenance(tmp_path) -> None:
     aguri3 = _write_executable(
         tmp_path / "aguri3",
-        "#!/bin/sh\ncp \"$2\" \"$4\"\n",
+        "#!/bin/sh\ncp \"$4\" \"$6\"\n",
     )
     agurim = _write_executable(
         tmp_path / "agurim",
@@ -29,7 +44,7 @@ def test_run_aguri_stage_caches_normalized_candidates_and_provenance(tmp_path) -
             "aguri": AguriConfig(
                 aguri3_executable=str(aguri3),
                 agurim_executable=str(agurim),
-                options=[],
+                options=BPF,
             ),
         }
     )
@@ -46,6 +61,8 @@ def test_run_aguri_stage_caches_normalized_candidates_and_provenance(tmp_path) -
     assert manifest["input_sha256"] == ctx.sha256
     assert manifest["path_fallback_used"] is False
     assert [command["returncode"] for command in manifest["commands"]] == [0, 0]
+    assert manifest["options"] == BPF
+    assert manifest["commands"][0]["argv"][1:3] == BPF
     assert (candidates_path.parent / "raw.agr").is_file()
     assert candidates_path.name == "aguri_candidates.csv"
     assert (candidates_path.parent / "raw.agurim.txt").is_file()
@@ -67,7 +84,7 @@ def test_run_aguri_stage_decompresses_gzip_input_before_invocation(tmp_path) -> 
     compressed_pcap = tmp_path / "tcp_patterns.pcap.gz"
     with PCAP_PATH.open("rb") as source, gzip.open(compressed_pcap, "wb") as output:
         output.write(source.read())
-    aguri3 = _write_executable(tmp_path / "aguri3", "#!/bin/sh\ncp \"$2\" \"$4\"\n")
+    aguri3 = _write_executable(tmp_path / "aguri3", "#!/bin/sh\ncp \"$4\" \"$6\"\n")
     agurim = _write_executable(
         tmp_path / "agurim",
         "#!/bin/sh\nprintf '%s\\n' > \"$2\"\n",
@@ -77,7 +94,7 @@ def test_run_aguri_stage_decompresses_gzip_input_before_invocation(tmp_path) -> 
             "aguri": AguriConfig(
                 aguri3_executable=str(aguri3),
                 agurim_executable=str(agurim),
-                options=[],
+                options=BPF,
             )
         }
     )
@@ -96,7 +113,7 @@ def test_run_aguri_stage_decompresses_gzip_input_before_invocation(tmp_path) -> 
 def test_path_fallback_manifest_records_executable_versions(tmp_path, monkeypatch) -> None:
     aguri3 = _write_executable(
         tmp_path / "path-aguri3",
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fake-aguri3-1.0; exit 0; fi\ncp \"$2\" \"$4\"\n",
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo fake-aguri3-1.0; exit 0; fi\ncp \"$4\" \"$6\"\n",
     )
     agurim = _write_executable(
         tmp_path / "path-agurim",

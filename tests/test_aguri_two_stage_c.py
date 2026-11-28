@@ -1,8 +1,10 @@
 """Compiled two-stage controls; synthetic inputs are not MAWI evidence."""
+import csv
 import importlib.util
 from pathlib import Path
 import re
 import subprocess
+import dpkt
 import pytest
 from test_agurim_prime_fork import record, ROOT, PIN, SOURCES
 
@@ -18,6 +20,45 @@ def compiled_two(tmp_path_factory):
     for program,names,libs in [('agurim',SOURCES,['-lm']),('aguri3',('aguri3.c','pcap_parse.c','ip_parse.c',*SOURCES[1:]),['-lpcap','-lpthread','-lm'])]:
         subprocess.run(['cc','-O2','-DINET6','-DNDEBUG','-o',str(original/program),*(str(original/n) for n in names),*libs],check=True,capture_output=True)
     return manifest.parent, original
+
+
+def test_pcap_selector_filters_ipv6_and_non_tcp_udp(compiled_two, tmp_path):
+    from mawi_global_analysis.aguri import run_aguri_stage
+    from mawi_global_analysis.config import load_config
+    from mawi_global_analysis.dataset import resolve_local_input
+
+    _, upstream = compiled_two
+    fixture = ROOT / "tests/fixtures/pcaps/tcp_patterns.pcap"
+    with fixture.open("rb") as source:
+        packets = list(dpkt.pcap.Reader(source))
+
+    def ipv4_frame(protocol, payload):
+        frame = dpkt.ethernet.Ethernet(packets[0][1])
+        ip = frame.data
+        ip.p, ip.data, ip.sum = protocol, payload, 0
+        ip.len = len(ip)
+        return bytes(frame)
+
+    udp = dpkt.udp.UDP(sport=40000, dport=53)
+    icmp = dpkt.icmp.ICMP(type=8, data=dpkt.icmp.ICMP.Echo(id=1))
+    capture = tmp_path / "mixed.pcap"
+    with capture.open("wb") as output:
+        writer = dpkt.pcap.Writer(output)
+        writer.writepkts(packets)
+        writer.writepkt(ipv4_frame(dpkt.ip.IP_PROTO_UDP, udp), ts=68)
+        writer.writepkt(ipv4_frame(dpkt.ip.IP_PROTO_ICMP, icmp), ts=69)
+
+    cfg = load_config(ROOT / "configs/baseline.yaml")
+    cfg.aguri.aguri3_executable = str(upstream / "aguri3")
+    cfg.aguri.agurim_executable = str(upstream / "agurim")
+    candidates = run_aguri_stage(resolve_local_input(capture, "mixed"), cfg, root=tmp_path)
+    with candidates.open() as source:
+        rows = list(csv.DictReader(source))
+
+    assert sum(int(row["packets"]) for row in rows) == 14  # 13 IPv4 TCP + 1 IPv4 UDP
+    breakdown = " ".join(row["protocol_breakdown"] for row in rows)
+    assert {int(proto) for proto in re.findall(r"\[(\d+):", breakdown)} == {6, 17}
+    assert all(":" not in row["src_prefix"] + row["dst_prefix"] for row in rows)
 
 def run(binary,data,*options):return subprocess.run([str(binary),*options],input=data,capture_output=True)
 def stable(data):return re.sub(rb'%aggregated in [^\n]*',b'%aggregated in <time>',data)

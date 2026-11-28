@@ -4,37 +4,10 @@
 flow lengthはcanonicalな双方向5タプルあたりの`packet_count`であり、バイト数ではない。
 Raw / Broad removed / Broad retainedを同じ区間で比較する。
 
-このMacには実MAWIフローCSV一式がない。研究室PCに接続・転送せず、既存runを
-読み込む実装と合成データ検証だけを行った。実データ再現の成功は主張しない。
+## 保存済み run の入力
 
-## 実装調査の記録
-
-確認したbaseは`a0aa4f74a2f64c3d394afaa2ece3947604c4d4ad`。
-添付の「貼り付けたMarkdown.md」は参考資料とし、以下の実コードで再確認した。
-
-| 参照先 | 確認した契約 |
-| --- | --- |
-| `README.md`, `docs/agent/*` | dataset共通観測とrun固有解釈を分離。実装検証と実データ検証を区別 |
-| `configs/scan_source_driven_removal.yaml` | timeoutなし、IPv4、src/dst候補、/24以上、src_or_dst、60秒/10秒、Strict閾値3/2、Broad有効 |
-| `src/mawi_global_analysis/pipeline.py` (`_run_paths`, `run_manifest_path`) | runごとのlabels、prefixes、membershipとmanifestの標準保存位置 |
-| `src/mawi_global_analysis/flow_stage.py` (`run_flow_stage`) | `flows-v3`、flow cacheのprofile/fingerprintと隣接flow manifest |
-| `src/mawi_global_analysis/io.py` (`load_run`, `_artifact_entry`, `_read_csv`) | manifest指定パスのみ。相対はroot基準、絶対はそのまま。`flows_csv`互換名。成功run・正規列・記録行数を検査。ただし全行をRAMに読む |
-| `src/mawi_global_analysis/prefix.py` (`build_corrected_prefix_ledger`) | 両側Aguri候補を統合しIPv4 /24以上を選定。親優先。フロー数・tiny率・top-kによる選別なし |
-| `src/mawi_global_analysis/membership.py` (`build_membership`) | src OR dst、nativeとnormalized_24は別集合。normalizedは/24全体から再計算 |
-| `src/mawi_global_analysis/scan_labels.py` (`build_flow_labels`) | Strict送信元の許可パターンのみ除外。Broadはsyn_only_observedを拡張。Strict⊆Broad |
-| `notebooks/02_main_prefix_comparison.ipynb` | native個別と一意な統合の区別、保存された対象件数 |
-| `notebooks/03_prefix_deep_dive.ipynb` | 単一nativeのRaw/removed/remaining分割、フロー数・分位点・1パケット率 |
-
-02および`notebooks/archive/society-2026/02_main_prefix_comparison_3_2.ipynb`の保存出力は、
-native選定18、所属550,289行、一意549,990フロー、IPv4 Raw33,295,132。
-保存出力の参照であり、今回CSVから再現した件数ではない。新規Notebookは実行前に
-台帳の選定数を表示し、対象日なら18との件数比較を示す。件数一致だけでは歴史的な集合一致の証明にはならない。
-不足分を埋めるために選定条件を変更したり、30個に水増ししたりしない。
-
-## 研究室PCで探す成果物
-
-想定rootは保存Notebook由来の`/home/s-sakai/mawi-global-analysis`。
-その存在は未確認。`D=202604081400`, `run=scan_source_driven_removal`を初期調査候補とする。
+`D=202604081400` と `run=scan_source_driven_removal` は設定例です。
+Prefix の選定集合と件数は入力 run の台帳から読みます。
 以下のテンプレートに一致するファイルを勝手に選ぶのではなく、**run manifestの記録を優先**する。
 
 | ファイル | 標準位置 | 処理に使用する列・フィールド |
@@ -62,7 +35,7 @@ PCAP解析・Aguriのビルドは不要。今回の変更で依存ライブラ�
 研究室PC上で環境変数を設定してJupyterを起動する例:
 
 ```bash
-export MAWI_ANALYSIS_ROOT=/home/s-sakai/mawi-global-analysis
+export MAWI_ANALYSIS_ROOT=/path/to/mawi-global-analysis
 export MAWI_DATASET_ID=202604081400
 export MAWI_RUN_NAME=scan_source_driven_removal
 export MAWI_FLOW_LENGTH_SCRATCH_DIR=/path/to/existing/large/local/scratch
@@ -78,9 +51,9 @@ uv run jupyter lab notebooks/06_prefix_flow_length_histograms.ipynb
 少数の合成CSV/manifestを作り、同じ検査・集計経路を通す。パターンラベルは合成の既知ラベルであり、
 Scan検出器自体やMAWIデータの検証にはならない。入力欠落時の自動フォールバックはない。
 
-保存が必要なら`MAWI_FLOW_LENGTH_OUTPUT_DIR`か`OUTPUT_DIR`に**まだ存在しない**フォルダを指定する。
-CSV2表、ページごとのPNG、入力manifest参照・hash・ビン境界・監査結果のJSONを新規保存する。
-既存フォルダなら停止する。元run成果物、既存Notebookの上書きはしない。
+Notebookは共通ビンの比較グラフとRawの一覧を表示する。Raw一覧の対象が
+既定の4行×5列を超える場合は、表示セルの `NROWS`・`NCOLS` を増やす。
+オフライン表示用HTMLは[ダッシュボードガイド](prefix-dashboard.md)のCLIから生成する。
 
 ## 集計と検査
 
@@ -137,71 +110,19 @@ uv run pytest -q
 集計に失敗した再実行では古い結果を無効化し、入力を変更したままの表示・保存も拒否する。
 合成テストは実装検証であり、実データ再現の証拠ではない。
 
-## 追加: 独立した線形・整数ビンのグラフ
+## 整数度数の保存と再利用
 
-既存の比較グラフ、`flow_length_summary.csv`、`flow_length_histogram.csv`、
-`flow_length_page_*.png`は従来どおり。追加の線形グラフは既存の`figures`リストや
-比較PNGの出力に混ぜない。Scan-like判定とnative/normalizedの所属定義も変更していない。
+初回集計で `exact_counts.sqlite` に整数パケット数ごとの度数を保存する。
+Notebookの既定キャッシュ先は
+`<DATA_ROOT>/results/flow_length_exact_cache/<dataset>/<run>/`。
+`MAWI_FLOW_LENGTH_EXACT_CACHE_DIR` で変更できる。
 
-06 Notebookのセクション7で、台帳から取得した各nativeに加えselected_union、overall_ipv4について、
-**06 Notebook内に直接表示**する。18個なら20対象、別日で選定数が異なれば自動で増減する。
-1つのコードセルで全対象を順番に描き、対象ごとのMarkdown見出し・統計表・3枚の独立した図を出力する。
-別Notebook・生成先リンク・個別グラフ用のファイルやディレクトリは作成しない。
+キャッシュはrun manifestとflow manifestの来歴、入力CSVのパス・サイズ・更新時刻を
+照合する。SQLiteとsummary・histogramのチェックサムも検査する。入力が変わると
+別の識別子で保存する。
 
-06を上から実行した後、セクション7の設定セルと「全対象を順番に表示」セルを実行する。
-再描画する場合はX_MAXやY_AXISを変更して表示セルだけを再実行すればよい。集計をやり直さず、
-保存済みの整数度数を使う。各対象の見出しは選定台帳のプレフィックス名であり、固定リストではない。
-
-```python
-X_MAX = None   # 最初は全範囲
-# X_MAX = 100  # 1〜100パケットを表示
-# X_MAX = 200
-Y_AXIS = 'count'  # 'percent'なら各群の全フロー数に対する割合[%]
-```
-
-横軸・縦軸とも線形、整数パケット数の幅1のビン。存在しない整数値の度数は0であり、
-巨大な最大値まで空の棒を確保せず、非ゼロの整数ビンだけを描く。間の整数をまとめる処理ではない。
-非常に長いtailがある全範囲表示では1〜3の棒が画面上で小さくなるため、そのときはX_MAXで拡大する。
-同一対象の3群はRawの最大値（または指定X_MAX）を共通の横軸上限に使う。
-範囲外フロー数・群内割合、Raw件数・除外率、各群の中央値・p95・1パケット率を必ず付記する。
-%表示の分母は範囲外を含む各群の全件数。範囲内だけで再正規化しない。空群はn=0、率はNA。
-
-### 整数度数の保存と再利用
-
-旧`flow_length_histogram.csv`のビンは4–7、8–15…なので、正確な整数別度数には戻せない。
-summaryからも復元できない。推測や補間は行わない。
-
-そのため**初回だけ、保存済みrunのフローCSVから追加集計が必要**になる。PCAP再処理は不要。
-従来の一時SQLiteで作られていた整数度数を、新しい小さい`exact_counts.sqlite`に保存する。
-フロー全行の作業用DBを永続化するものではない。cache内には既存形式のsummary/histogram CSVと
-`cache_manifest.json`も保存し、2回目以降は既存比較グラフの集計も再利用する。
-
-06では既定で`<DATA_ROOT>/results/flow_length_exact_cache/<dataset>/<run>/`以下に、
-入力識別子ごとの新規ディレクトリを作る。研究室PCの保存先を変える場合:
-
-```bash
-export MAWI_FLOW_LENGTH_EXACT_CACHE_DIR=/large-disk/mawi-integer-counts
-export MAWI_FLOW_LENGTH_X_MAX=100
-export MAWI_FLOW_LENGTH_Y_AXIS=count
-```
-
-X_MAX未指定時は全範囲。Notebook内のパラメータで変更してもよい。個別表示は外部保存を行わず、
-既存のOUTPUT_DIRを指定した比較グラフ・CSVの任意保存とは独立している。
-以前のMAWI_FLOW_LENGTH_INDIVIDUAL_NOTEBOOK / MAWI_FLOW_LENGTH_INDIVIDUAL_OUTPUT_DIRは、
-06の個別表示フローでは使用しない。設定が残っていても別Notebookや個別PNGを作成しない。
-
-cache再利用はrun manifestのSHA-256、flow manifest、各入力CSVのpath/size/mtime_nsを照合する。
-cache内のSQLite・summary・histogramのSHA-256も検査する。元CSVが更新されていたら別cacheの
-新規集計となる。cacheが破損していたら停止し、黙って巨大CSVを再読込したり既存cacheを上書きしたりしない。
-path/size/mtimeを意図的に同じにした内容置換まで検出するものではない。この高速照合では元の巨大CSVを
-再ハッシュしない。cacheのない初回は従来の全行検証を行う。
-
-個別表示セルはcacheの読込と描画だけを行う。整数度数がない場合は追加集計が必要と明示して停止する。
-その場合は06の集計セルを実行してから表示に進む。cacheの保存・再利用は従来の集計処理に残している。
-
-プログラムからは`analyze_run(..., exact_cache_dir=Path(...))`で保存・再利用を有効にできる。
-引数を省略した既存呼び出しは従来どおり。`integer_distribution`や`plot_individual_target`へ
-古い粗い集計だけを渡した場合は、整数度数の追加集計が必要と明示して停止する。
-
-実データで確認する点は、初回追加集計の時間・ディスク量、再利用が表示されること、台帳に応じた
-対象数と見出し、全範囲/100/200でのtail件数、既存比較図・件数の一致。Macでの検証は合成データのみ。
+プログラムから再利用するには `analyze_run(..., exact_cache_dir=Path(...))` を使う。
+正確な整数度数から線形ヒストグラムを描くには
+`flow_length_individual.plot_individual_target(result, target, x_max=100, y_axis="count")`
+を使う。対象はnative CIDR、`selected_union`、`overall_ipv4`。
+`x_max` を省略すると全域を表示する。割合の分母は表示範囲外を含む各群のフロー数。

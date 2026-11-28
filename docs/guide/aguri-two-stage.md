@@ -17,8 +17,7 @@ canonical双方向フローを入力とする新条件として再利用する�
   → 共通canonicalでnative / normalized24評価、exact度数・ECDF・KS・coverage・Jaccard
 ```
 
-旧PCAP baseline、BPF版、直接prime3重み、A/B/C・native・normalizedダッシュボードは変更しない。
-PCAP再解析・canonical再生成はこのCLIの処理に含まれない。canonicalキャッシュとflow_manifestが必要。
+このCLIは保存済みcanonicalキャッシュと隣接する `flow_manifest.json` を使用する。
 
 ## ビルド
 
@@ -90,9 +89,8 @@ heuristics1/2は別条件。3mode比較はthreshold1を要求し、他設定は3
 
 ## 比較・検証
 
-`aguri_two_stage compare` は、保存済みpacket／byte／flow runから正確なCSV／JSONを生成する。
-比較画面は [Aguri Selection Comparison v2](aguri-selection-comparison.md#推奨フロー4条件のv2) で生成する。
-Two-stageの `run` は引き続き選定runの作成に使う。
+`aguri_two_stage compare` は、保存済みpacket／byte／flow runから、native と normalized /24
+両方の正確なCSV／JSONを生成する。
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m mawi_global_analysis.aguri_two_stage compare \
@@ -118,6 +116,9 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m mawi_global_analysis.aguri_two_sta
 scratchは入力data/results/notebooks/sourcesの外にある既存フォルダを使う。
 `--validate-only`はread-only。PCAPもCも実行せず、binaryの全recordをcanonicalと逐次照合し、
 中間全体のhash・3counter・命令の入出力結合・候補/台帳を検証する。
+バイナリ照合は `agurim_prime/binary.py` で、変換器と同じABI・フィールド規約を使う。
+移設前に生成されたrunも、対応する実装hashの組が一致し、同じ来歴検査を通れば
+保存済みrun同士で比較できる。新しいrun/cacheには移設後の実装hashを記録する。
 各membership edgeの正しさ・完全性・重複は、その後の共通集計で検証する。
 比較時にRLSを再実行する機能はない。エラーは項目/モード名付き、終了code2。成功は0。
 
@@ -198,7 +199,6 @@ cache=`aguri-two-stage-cache-v1`、validation=`aguri-two-stage-validation-v1`。
 ## 検証の範囲と手動MAWI実行
 
 合成データと固定upstreamのcompiled回帰を実施する。実MAWIがない環境では実行済みと扱わない。
-実装前の全体基準は874成功/既知Notebook06失敗3。最新の結果は完了報告のログを参照する。
 
 本番実行では、まず保存canonicalとbuildの検証、各modeのrun、compare --validate-only、
 新出力先へのcompare、verifyの順に実行する。3modeのsource hash、両段command、stage1/2総量、

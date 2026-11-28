@@ -11,7 +11,8 @@ def main(argv=None):
     for name in ('dataset','run'):
         parser.add_argument('--'+name,required=True)
     parser.add_argument('--scratch-dir',type=Path)
-    parser.add_argument('--expected-prefix-count',type=int,default=18)
+    parser.add_argument('--expected-prefix-count',type=int,
+                        help='Optionally check the number of selected native prefixes')
     args=parser.parse_args(argv)
     try:
         out=aggregate_run(args.root,args.dataset,args.run,output_dir=args.output_dir,

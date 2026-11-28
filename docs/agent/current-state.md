@@ -1,106 +1,25 @@
 # Current State
 
-This is an intentionally maintained factual snapshot of the repository. It
-does not infer scientific conclusions from code, fixtures, generated files, or
-notebooks.
+## Selection and analysis
 
-## Evidence labels
+| Entry point | Input and outputs |
+| --- | --- |
+| `run_pipeline.py` | `baseline`, `threshold_exploration`, and `scan_source_driven_removal` use IPv4 TCP/UDP BPF in Aguri3. The pipeline records canonical flows, Aguri candidates, corrected prefix ledgers and both membership scopes. |
+| `mawi_global_analysis.agurim_prime` | Direct Agurim RLS reads IPv4 TCP/UDP canonical records. The packet, byte and flow runs can be validated and compared through `rls_weight_comparison`, including normalized /24 and native views. |
+| `mawi_global_analysis.aguri_two_stage` | Aguri3 consumes the same record scope and passes the serialized weighted residuals to Agurim. Its comparator validates the three weights and writes exact native and normalized /24 CSV/JSON. |
 
-- **Implemented** means code and repository artifacts for a capability exist.
-- **Implementation verified** means tests, fixtures, or verified golden
-  artifacts cover stated behavior; it is not real-data validation.
-- **Real-data validated** means a documented raw-capture end-to-end execution
-  has been completed and reviewed.
-- **Scientific conclusion** requires research interpretation beyond software
-  implementation or execution. None is asserted here.
+Scan analysis retains the Raw, Strict and Broad inclusion decisions on one
+fixed selected set. The source-driven config uses provisional pattern count 3
+and unique targets 2 for `syn_to_rst`. Batch jobs record their run provenance.
+Notebooks cover threshold exploration, main comparison, prefix deep-dive,
+multi-dataset validation, one-packet context, and flow-length histograms.
 
-## Implemented
-
-The current experiment configs are:
-
-- `baseline`: corrected IPv4 raw analysis with both Aguri prefix sides,
-  `src_or_dst` membership, normalized `/24` output, and no scan removal.
-- `paper_legacy`: separate legacy reproduction configuration with
-  destination-only prefix membership and configured legacy filtering/ranking.
-- `threshold_exploration`: corrected IPv4 configuration that emits
-  threshold-free scan-window observations without removal.
-- `scan_source_driven_removal`: corrected IPv4 configuration with strict and
-  broad source-driven removal enabled; its current configured `syn_to_rst`
-  thresholds are pattern count 3 and unique targets 2.
-
-The pipeline implements input resolution, canonical TCP/UDP flow extraction,
-flow and Aguri cache validation, corrected and legacy prefix stages,
-source-window and source-summary statistics, run-specific flow labels,
-membership mappings, manifests, and batch planning/execution. It records
-Raw/Strict/Broad inclusion decisions for comparison.
-
-The repository also supports timezone-window capture extraction, construction
-of the Broad-remaining one-packet cohort, targeted streaming full-capture
-same-5-tuple/reverse context, applicable plain-SYN source context, and
-provenance-aware context manifests, artifacts, and loaders. The follow-up
-Notebook `05_one_packet_context.ipynb` presents those artifacts descriptively;
-it does not parse packet captures or establish scientific conclusions.
-
-Phase 5A additionally supports local DITL multi-chunk one-packet context
-processing: each raw chunk can be streamed into a validated processed-data
-cache of only target-tuple and relevant plain-SYN observations. Validated cache
-artifacts are reusable without the raw capture and aggregate deterministically
-across chunk boundaries and arbitrary processing order. Final context manifests
-can record `input_mode: ditl_chunks` and direct 14:00 target-chunk source-run
-provenance while retaining legacy full-capture context runs.
-
-Phase 5B adds a standard-library, sequential DITL downloader and an explicit
-DITL context orchestrator. It requires an already-successful source run rather
-than invoking the source pipeline. Aggregation uses a metadata-only,
-conservative SQLite disk preflight and a committed SQLite ingestion ledger for
-restart safety; incompatible temporary state is quarantined while durable
-caches remain immutable. Final CSV artifacts are staged, fsynced, and validated
-by bounded streaming checks of schema, checksums, row counts, linkage, and
-cohort ordering before publication. A downloader-owned raw chunk is deleted
-only after its durable Phase 5A cache has been reloaded and fully validated;
-source target deletion additionally waits for successful final context
-publication and streaming validation. Human-provided and outside-spool files
-are never automatically deleted. This is implementation verification support
-only; no real MAWI run is recorded.
-
-The primary notebooks currently present are legacy reproduction, scan-threshold
-exploration, several main prefix-comparison variants, prefix deep-dive,
-multi-dataset validation, and society-presentation figures.
-
-## Implementation verified
-
-Unit and integration tests cover flow construction, byte accounting, config
-validation, cache and manifest identity, prefix and membership semantics,
-scan-window facts and labels, pipeline stages, batch behavior, legacy
-validation, one-packet context streaming/provenance/loading/CLI behavior, and
-notebook structure/provenance expectations. Fixture captures and legacy golden
-artifacts are present for selected validation paths. These capabilities are
-implemented and implementation verified; this evidence does not validate them
-on real data.
-
-The Phase 4 one-packet-context verification run completed on 2026-09-27 with
-`uv run pytest -q`: 307 passed. Consult current CI or rerun the relevant
-verification command before reporting test status for a later change.
-
-## Agurim prime implementation verification (2026-10-30)
-
-The canonical-input flow-count RLS condition is implemented through a separate
-parent-managed patch fork, immutable provenance-bearing caches/runs, canonical
-byte/packet control conditions and a unit-packet prototype. It reuses corrected
-both-side selection, native containment, full-/24 OR membership and the common
-normalized24 Raw statistics/HTML. The upstream submodule is unchanged. No fork
-commit or remote has been published; the build records null fork_commit and
-identifies exact source by pinned upstream plus patch checksum.
-
-Compiled upstream/fork comparisons, synthetic canonical/PCAP end-to-end tests
-and browser interaction checks cover this implementation. Generated synthetic
-examples and a comparison JSON are under examples/agurim-prime-synthetic-20261030.
-See [the prime guide](../guide/agurim-prime.md) for execution, results and constraints.
-Final verification: focused prime/C/normalized24 tests 84 passed; full suite
-686 passed and the same three pre-existing Notebook 06 failures (baseline
-637 passed with those three failures); git diff --check passed. Both independent
-review findings were fixed and closure reviewed. No real MAWI execution or
-large-data performance validation is claimed.
+The one-packet context workflow supports an extracted window plus its full
+DITL capture, or local DITL chunks with reusable observation caches. The
+sequential downloader/orchestrator validates the completed source run, records
+durable checkpoints and uses SQLite to resume aggregation. See the
+[execution runbook](../guide/real-data-execution-runbook.md) for preparation,
+storage and deletion boundaries.
 
 ## RLS weight comparison phase 1 (2026-11-04)
 
@@ -192,3 +111,16 @@ Pre-change baseline: 1006 passed, those same three failures plus an intermittent
 legacy C quickmerge/scheduling control failure (not reproduced in final run).
 Independent review found one input-tracking race; its reproducer failed before
 the fix and passed after expected source hashes were pinned before inspection.
+## Verification and evidence
+
+Tests cover schemas, cache identity, both membership scopes, scan logic, batch
+and DITL context, and compiled selectors on synthetic inputs. A real-capture
+run needs its own input, configuration, output manifest and reviewed results.
+
+Notebook 06 has three known mismatches between its current cells and tests.
+The tests expect prior-result error handling in the last cell, PNG exports,
+and inline individual-target figures. These mismatches are tracked in
+`tests/unit/test_flow_length.py` and
+`tests/unit/test_flow_length_individual.py`. The
+[flow-length guide](../guide/prefix-flow-length-histograms.md) documents the
+current Notebook and available analysis APIs.

@@ -11,6 +11,7 @@ import tempfile
 import pandas as pd
 import yaml
 
+from mawi_global_analysis.agurim_prime.binary import verify_canonical_binary
 from mawi_global_analysis.agurim_prime.input import CONVERTER_VERSION,convert_flows
 from mawi_global_analysis.agurim_prime.stage import REPO,_source,_verify_source,_json,_entry
 from mawi_global_analysis.config import ExperimentConfig
@@ -56,7 +57,8 @@ def options(mode,s,stage):
 
 def implementation():
     package=Path(__file__).resolve().parents[1]
-    names=('aguri_two_stage/stage.py','aguri_two_stage/wire.py','agurim_prime/input.py','prefix.py','membership.py')
+    names=('aguri_two_stage/stage.py','aguri_two_stage/wire.py','agurim_prime/input.py',
+           'agurim_prime/binary.py','prefix.py','membership.py')
     return {n:sha256_file(package/n) for n in names}
 
 def build_identity(folder):
@@ -92,7 +94,6 @@ def cache_verify(path,identity,fingerprint):
     if set(m.get('artifacts',{}))!=set(FILES):raise ValueError('two-stage cache missing artifacts')
     for key,name in FILES.items():
         if m['artifacts'][key].get('name')!=name or sha256_file(path/name)!=m['artifacts'][key].get('sha256'):raise ValueError('cache checksum mismatch: '+key)
-    from mawi_global_analysis.aguri_selection_comparison.binary import verify_canonical_binary
     binary=verify_canonical_binary(Path(identity['input']['path']),path/'canonical.bin')
     audit=m['audits']['input']
     for k,v in binary['audit'].items():

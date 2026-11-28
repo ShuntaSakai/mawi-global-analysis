@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import csv
+import getopt
 import gzip
 import json
 import os
@@ -22,6 +23,7 @@ from mawi_global_analysis.models import InputContext
 
 
 PINNED_AGURIM_SHA = "ab5c5cc80e9e1229bb66ec83bb25f186898d5e49"
+IPV4_TCP_UDP_BPF = "ip and (tcp or udp)"
 AGURI_SCHEMA_VERSION = "aguri-v1"
 AGURI_CANDIDATE_COLUMNS = (
     "aggregate_id",
@@ -90,6 +92,19 @@ class AguriCacheInspection:
     manifest_path: Path
     fingerprint: str
     valid: bool
+
+
+def require_pcap_selector_filter(options: list[str]) -> None:
+    """Require the BPF and pipeline-owned paths before invoking Aguri3."""
+    try:
+        flags, positional = getopt.getopt(options, "c:df:hi:m:p:r:s:t:vw:DE:H:I:P:S:T:")
+    except getopt.GetoptError as error:
+        raise ValueError(f"aguri.options: {error}") from error
+    if positional or "--" in options or any(flag in {"-r", "-w", "-I"} for flag, _ in flags):
+        raise ValueError("aguri.options cannot override the pipeline capture or output")
+    filters = [value for flag, value in flags if flag == "-f"]
+    if filters != [IPV4_TCP_UDP_BPF]:
+        raise ValueError(f"aguri.options must include exactly one -f {IPV4_TCP_UDP_BPF!r}")
 
 
 def resolve_aguri_binaries(
@@ -254,10 +269,7 @@ def run_aguri_stage(
         _validate_aguri_cache(
             manifest_path,
             candidates_path,
-            raw_path=stage_dir / "raw.agr",
-            rendered_path=stage_dir / "raw.agurim.txt",
             input_sha256=ctx.sha256,
-            fingerprint=fingerprint,
             executable_checksums=executable_checksums,
             options=cfg.aguri.options,
         )
@@ -336,16 +348,33 @@ def inspect_aguri_cache(
         _validate_aguri_cache(
             manifest_path,
             candidates_path,
-            raw_path=stage_dir / "raw.agr",
-            rendered_path=stage_dir / "raw.agurim.txt",
             input_sha256=ctx.sha256,
-            fingerprint=fingerprint,
             executable_checksums=executable_checksums,
             options=cfg.aguri.options,
         )
     except AguriCacheValidationError:
         return AguriCacheInspection(candidates_path, manifest_path, fingerprint, False)
     return AguriCacheInspection(candidates_path, manifest_path, fingerprint, True)
+
+
+def recorded_aguri_cache_is_valid(
+    ctx: InputContext, cfg: ExperimentConfig, candidates_path: Path
+) -> bool:
+    """Check an omitted Aguri stage using its recorded executable checksums."""
+    if not ctx.sha256:
+        return False
+    require_pcap_selector_filter(cfg.aguri.options)
+    try:
+        _validate_aguri_cache(
+            candidates_path.with_name("aguri_manifest.json"),
+            candidates_path,
+            input_sha256=ctx.sha256,
+            executable_checksums=None,
+            options=cfg.aguri.options,
+        )
+    except AguriCacheValidationError:
+        return False
+    return True
 
 
 def _aguri_cache_identity(
@@ -359,21 +388,14 @@ def _aguri_cache_identity(
     Path,
     Path,
 ]:
+    require_pcap_selector_filter(cfg.aguri.options)
     repository_root = (root or Path.cwd()).resolve()
     binaries = resolve_aguri_binaries(cfg.aguri, root=repository_root)
     executable_checksums = {
         "aguri3": sha256_file(binaries.aguri3),
         "agurim": sha256_file(binaries.agurim),
     }
-    fingerprint = stable_json_hash(
-        {
-            "schema_version": AGURI_SCHEMA_VERSION,
-            "input_sha256": ctx.sha256,
-            "agurim_submodule_sha": PINNED_AGURIM_SHA,
-            "executable_sha256": executable_checksums,
-            "options": cfg.aguri.options,
-        }
-    )
+    fingerprint = _aguri_fingerprint(ctx.sha256, executable_checksums, cfg.aguri.options)
     stage_dir = (
         repository_root
         / "data"
@@ -391,6 +413,18 @@ def _aguri_cache_identity(
         stage_dir / "aguri_candidates.csv",
         stage_dir / "aguri_manifest.json",
     )
+
+
+def _aguri_fingerprint(
+    input_sha256: str, executable_checksums: dict[str, str], options: list[str]
+) -> str:
+    return stable_json_hash({
+        "schema_version": AGURI_SCHEMA_VERSION,
+        "input_sha256": input_sha256,
+        "agurim_submodule_sha": PINNED_AGURIM_SHA,
+        "executable_sha256": executable_checksums,
+        "options": options,
+    })
 
 
 def _aguri_input_path(path: Path) -> tuple[Path, Path | None]:
@@ -500,16 +534,13 @@ def _validate_aguri_cache(
     manifest_path: Path,
     candidates_path: Path,
     *,
-    raw_path: Path,
-    rendered_path: Path,
     input_sha256: str,
-    fingerprint: str,
-    executable_checksums: dict[str, str],
+    executable_checksums: dict[str, str] | None,
     options: list[str],
 ) -> None:
-    missing_artifacts = [
-        path.name for path in (raw_path, rendered_path, candidates_path) if not path.is_file()
-    ]
+    stage_dir = manifest_path.parent
+    paths = (stage_dir / "raw.agr", stage_dir / "raw.agurim.txt", candidates_path)
+    missing_artifacts = [path.name for path in paths if not path.is_file()]
     if missing_artifacts:
         raise AguriCacheValidationError(
             f"incomplete Aguri cache at {manifest_path.parent}: missing "
@@ -521,18 +552,38 @@ def _validate_aguri_cache(
         raise AguriCacheValidationError(
             f"unreadable Aguri manifest: {manifest_path}"
         ) from error
+    try:
+        recorded_checksums = {
+            name: manifest["executables"][name]["sha256"] for name in ("aguri3", "agurim")
+        }
+        aguri3_path = manifest["executables"]["aguri3"]["path"]
+        first, second = manifest["commands"]
+        argv = first["argv"]
+        if (
+            not isinstance(aguri3_path, str) or not aguri3_path
+            or not isinstance(argv, list)
+            or argv[:-4] != [aguri3_path, *options]
+            or argv[-4::2] != ["-r", "-w"]
+            or first["returncode"] != 0 or second["returncode"] != 0
+            or not all(isinstance(arg, str) and arg for arg in argv[-3::2])
+            or not all(re.fullmatch(r"[a-f0-9]{64}", value) for value in recorded_checksums.values())
+        ):
+            raise ValueError("invalid Aguri3 argv, return code or executable identity")
+    except (KeyError, TypeError, ValueError) as error:
+        raise AguriCacheValidationError(
+            f"invalid Aguri command provenance: {manifest_path}"
+        ) from error
     expected = {
         "schema_version": AGURI_SCHEMA_VERSION,
         "input_sha256": input_sha256,
-        "fingerprint": fingerprint,
+        "fingerprint": _aguri_fingerprint(input_sha256, recorded_checksums, options),
         "agurim_submodule_sha": PINNED_AGURIM_SHA,
         "options": options,
         "status": "success",
     }
     mismatched = [key for key, value in expected.items() if manifest.get(key) != value]
-    executable_data = manifest.get("executables", {})
-    for name, checksum in executable_checksums.items():
-        if executable_data.get(name, {}).get("sha256") != checksum:
+    for name, checksum in (executable_checksums or {}).items():
+        if recorded_checksums[name] != checksum:
             mismatched.append(f"executables.{name}.sha256")
     if mismatched:
         raise AguriCacheValidationError(

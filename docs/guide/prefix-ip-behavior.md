@@ -2,16 +2,13 @@
 
 ## 範囲と証拠
 
-正式計画は [計画書](../plan/prefix-ip-behavior.md)。Phase Aは保存済みrunの
-CSVのみを集計し、Phase Bは検証済み集約を既存の信頼HTMLまたはexact-cacheから
-出力するHTMLへ追加する。PCAP読込・Scan再判定はしない。
+保存済みrunのCSVを集計し、検証済み集計を既存HTMLまたはexact-cacheから
+生成するHTMLへ追加する。
 `flows-v3`、現行run config、run/cache manifestの識別情報が一致する必要がある。
-標準対象は `202604081400 / scan_source_driven_removal` の選定native 18件。
-`--expected-prefix-count` の標準値は18。合成フィクスチャ以外で理由なく変更しない。
+対象は入力runの台帳に記録された選定native全件。
+`--expected-prefix-count` を指定すると、選定件数を追加で照合できる。
 
-この変更の検証は合成データの実装検証であり、研究室PC上の実データ検証ではない。
-既存host数とフロー長cacheの定義IDは変更しない。受信のみのIP、特に後続調査の
-216アドレスをRaw送信IP母集団に追加しない。
+Rawで送信を観測したIPを固定コホートにする。
 
 ## CSV schema: prefix-ip-behavior-v1
 
@@ -76,8 +73,7 @@ SQLite一時sortもディスクを使う。全peerや全portをPython集合へ�
 
 全flow ID/labelの一対一対応、全native/normalized membershipの正確性と完全性、
 重複、整数/boolean、IPv4/IPv6、方向別パケット・frame byte整合、SYN端点を検証する。
-重複membershipは黙って二重集計/正規化せずエラーとする（計画書内の正規化記述に
-対する実装上の選択）。native以外のmembershipは検証するがIP集計には含めない。
+重複membershipはエラーとする。native以外のmembershipは整合性の検証対象とする。
 既存summarize_host_countsを同じディスク索引へ適用し、全prefix/3群のsender数と照合。
 prefixフロー数は独立した元flow端点の所属走査とも照合し、HTML取込み時には保存済み
 flow_length/HTMLのprefix別3群フロー数とも照合する。
@@ -136,7 +132,7 @@ HTML取込みのport検証にも一時ディスクを使うため必要ならTMP
 HTMLは各IP/群/protocol/local・peerごとに送信パケット数、フロー数、port、roleで
 決定的に順位づけたTop10を保存する。全件はCSVに保持し、表示キー数・省略キー数・
 全件送信packet合計・端点フロー合計を併記する。参照2集計はIP個別データ未集計。
-全18件の選択、3群、検索/ソート、ゼロ群、メモJSON往復・メモ付きHTML再保存、
+全選定Prefix、3群、検索/ソート、ゼロ群、メモJSON往復・メモ付きHTML再保存、
 サムネイル、外部通信なし/CSPを実データHTMLでも人間が最終確認する。
 
 ## テスト仕様と残作業

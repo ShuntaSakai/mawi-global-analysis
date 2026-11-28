@@ -26,6 +26,6 @@ scan:
 aguri:
   aguri3_executable: null
   agurim_executable: null
-  options: []
+  options: ["-f", "ip and (tcp or udp)"]
 analysis:
   overall_ip_scope: ipv4

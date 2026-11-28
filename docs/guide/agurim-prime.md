@@ -48,7 +48,7 @@ methodはrunから判定され、primeではproducer・cache・canonical入力�
 ## 実データでの実行
 
 リポジトリのPython 3.12環境、C compiler、`patch`、初期化済みsubmoduleが必要です。
-この作業では`build/agurim-prime/agurim`を生成済みです。新規cloneなどでのビルドは:
+固定ソースから次の手順でビルドします。
 
 ```sh
 cd /Users/shunta/mawi-global-analysis
@@ -124,19 +124,18 @@ build manifest/source/compiler情報、閾値、全オプション、変換versi
 checksumと行数を検証し、不完全・改変済みcacheはエラーにします。入力は処理前後でhashを
 比較します。HTMLにも入力・選択・fork lineageと共通集計仕様が埋め込まれます。
 
-commit/push禁止の依頼に従い、remote forkやfork commitは作っていません。
-`fork_commit: null`はその事実を示し、架空のcommitを保存しません。現段階の厳密なソース
-識別子は固定upstream commitと親管理patchのSHA-256です。将来のfork URL/gitlink固定は
+`fork_commit: null` のビルドは固定upstream commitと親管理patchのSHA-256で識別します。
+forkを公開する場合は
 [管理手順](../../vendor/agurim-prime/README.md#future-committed-forksubmodule-migration)を参照してください。
 親側のpatchを含めてレビュー・保存すれば、dirty submoduleだけに差分が残る問題を避けられます。
 
 ## PCAP入力とcanonical入力の比較
 
-PCAP版Agurimとの差を、そのまま「重みの効果」と解釈してはいけません。
+PCAP BPF版との差には、重み、入力表現、集約段数の影響が含まれます。
 
 | 条件 | 入力表現 | 集約重み |
 | --- | --- | --- |
-| 従来Agurim | 生PCAP → aguri3の方向別・時間集約 → agurim | 元のbyte/packet（既定はcombination） |
+| PCAP BPF | IPv4 TCP/UDPパケット → aguri3の方向別・時間集約 → agurim | 元のbyte/packet（既定はcombination） |
 | canonical-byte | 双方向canonical 1行 → 1 binary record | Ethernet frame byte_count合計 |
 | canonical-packet | 上と同じ | packet_count合計 |
 | unit-packet試作 | 上と同じ（packetフィールドだけ1） | packet重み1 |
@@ -147,65 +146,25 @@ canonical-byte/packetとflowを同じCSVで比較すれば、入力方向・対�
 
 - canonicalは双方向を最初の観測方向へまとめる一方、PCAP版は各パケットのsrc/dstを保持します。
   RLSのsrc/dst格子上での質量配置が変わり、候補が変わる可能性があります。
-- canonical条件はIPv4 TCP/UDPだけです。従来版の対象にはIPv6や他protocolも入り得ます。
-  canonical parserのfragment・capture truncation等の除外も同じではありません。
+- 両条件の対象はIPv4 TCP/UDPです。fragmentやcapture truncationの取り扱いは、
+  BPFとcanonical parserで異なる場合があります。
 - 従来経路はaguri3とagurimの二段集約で、canonical binary経路は直接RLSです。
   途中集約、interval、時間の扱いが一致するとは限りません。
 - byteの単位自体はcanonicalの`byte_count == frame_byte_count`と、PCAP parserの
   `agflow_bytes = htonl(h->len)`で共にEthernet frame長です。ただし保持対象の違いは残ります。
 
-この作業で実行した合成fixture `tcp_patterns.pcap` の1%結果:
-
-| 条件 | HHH候補 | HHHのpacket合計 | frame byte合計 | flow合計 |
-| --- | ---: | ---: | ---: | ---: |
-| 従来PCAP | 12 | 15 | 846 | — |
-| canonical-packet / byte | 6 | 13 | 711 | — |
-| 正式flow | 6 | 13 | 711 | 6 |
-| unit-packet試作 | 6 | 6（試作用） | 711 | — |
-
-canonicalはIPv4の6フローとIPv6の1フローを持ちます。今回の集約対象はIPv4の6フローです。
-この小さなfixtureでは全条件が`192.0.2.0/24`と`198.51.100.0/24`を選び、統合分布は
-6フロー、median 2、p95 3.75、1packet率1/3で一致しました。両/24の個別件数は各6ですが、
-統合は12でなく6です。この一致を一般化しません。
-
-また別の合成101フロー（1000packetの1フローと、1packetの100フロー）を同じ入力表現で
+合成101フロー（1000packetの1フローと、1packetの100フロー）を同じ入力表現で
 20%集約するテストでは、packet/byteは大きい1フロー側の/24を選び、flow/unit-packetは
 多数の小フロー側の/24を選ぶことを検証します。これが重みだけを変えた対照です。
 
-生成例は`examples/agurim-prime-synthetic-20261030/`にあり、
-`agurim-prime-24-raw.html`、従来版、byte/packet/probe版、および`comparison.json`を保存しています。
-元データとrun/cacheは`synthetic-agurim-prime-20261030`という別dataset名です。
-
 ## 検証と制約
 
-2026-10-30、Python 3.12のリポジトリ環境で:
-
 ```sh
-.venv/bin/python -m pytest -q -p no:cacheprovider \
-  tests/test_agurim_prime.py tests/test_agurim_prime_fork.py tests/test_normalized24.py
-.venv/bin/python -m pytest -q -p no:cacheprovider
-git diff --check
+uv run pytest -q tests/test_agurim_prime.py tests/test_agurim_prime_fork.py tests/test_normalized24.py
 ```
 
-結果は関連 **84 passed**、全体 **686 passed / 3 failed**、`git diff --check`は成功です。
-変更前の全体は637 passed / 同じ3 failedでした。既存Notebook 06の以下の失敗は変更していません:
-
-- `tests/unit/test_flow_length.py::test_failed_notebook_rerun_cannot_display_or_export_previous_results`
-- `tests/unit/test_flow_length_individual.py::test_main_notebook_reruns_analysis_from_cache_and_keeps_legacy_exports`
-- `tests/unit/test_flow_length_individual.py::test_eighteen_ledger_prefixes_display_twenty_inline_targets_without_files`
-
-単体・compiled C・結合・合成PCAP end-to-end・cache破損・同一入力再現・既存byte/packet
-回帰・割引残余と実分布の区別・完全schema・実行/再利用来歴を検証しています。
-独立レビューの2指摘（全canonical schema検証、stage実行/再利用記録）は失敗テストで
-再現して修正し、再レビューで解消を確認しました。
-
-ブラウザではnative prefix検索、p95ソート、詳細の開閉、統合参照、22区間のbin表、
-通信をofflineにした後の検索/カード操作、390px画面の横overflowなしを確認しました。
-console errorは0で、読み込み時のリクエストはHTML自身の1件だけでした。
-自動ブラウザは`file://`を許可しないため、ローカルHTTPで初回読み込み後のoffline操作検証です。
-
-実MAWIデータでの実行・検証は未実施です。大規模データの時間・メモリ・diskの性能検証も
-未実施です。変換とID検証はSQLite/streaming、membershipはchunk単位ですが、既存
+合成入力でPython/C実装、cache・来歴の検証、共通ダッシュボードへの出力を確認できます。
+実MAWI規模の時間・メモリ・diskの性能は別途計測してください。変換とID検証はSQLite/streaming、membershipはchunk単位ですが、既存
 `build_membership`の実行時間は概ねフロー数×選定prefix数です。C本体もOD/protocol表を
 メモリに保持します。大きい実験では十分なdisk/RAMと実測が必要です。
 
@@ -214,27 +173,3 @@ upstream binary ABIはpacket/byte/timestampがuint32です。超過フローを�
 時間選別・時間分割を使わずcapture全体を集約する今回の条件では選択重みに使いません。
 原canonical CSVのtimestampは変更しません。別時間窓・IPv6・非TCP/UDPの正式flow対応は
 今回の対象外です。元parserの未観測/除外や非対称観測から通信の全体像や意図は推定しません。
-
-## 変更ファイル
-
-追加:
-
-- `src/mawi_global_analysis/agurim_prime/`: `__init__.py`, `__main__.py`, `input.py`,
-  `stage.py`, `cli.py`（変換、実験run/cache、CLI）。
-- `vendor/agurim-prime/flow-mode.patch`, `vendor/agurim-prime/README.md`（独立flow counterとfork管理）。
-- `scripts/build_agurim_prime.py`（固定ソースの独立ビルド）。
-- `tests/test_agurim_prime.py`, `tests/test_agurim_prime_fork.py`（Python/C/PCAPの検証）。
-- `docs/guide/agurim-prime.md`, `docs/superpowers/plans/2026-10-30-agurim-prime.md`。
-- `examples/agurim-prime-synthetic-20261030/`: `agurim-24-raw.html`,
-  `agurim-prime-24-raw.html`, `canonical-byte-24-raw.html`, `canonical-packet-24-raw.html`,
-  `canonical-unit-packet-24-raw.html`, `comparison.json`（合成例）。
-
-変更:
-
-- `src/mawi_global_analysis/normalized24/analysis.py`（共通の集計へのmethod/lineage adapter）。
-- `docs/guide/normalized24-dashboard.md`（対応methodの説明）。
-- `docs/agent/README.md`, `docs/agent/current-state.md`, `docs/agent/research-contract.md`。
-- `.gitignore`（独立ビルド出力`/build/`を除外）。
-
-削除なし。`vendor/agurim`、既存Notebook、既存成果物は変更していません。
-生成した合成datasetのdata/resultsおよびbuild bundleは既存の除外規則に従いGit対象外です。

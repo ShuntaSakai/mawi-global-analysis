@@ -18,7 +18,7 @@ scan:
   window_step_seconds: 10
   strict: {{enabled: false}}
   broad: {{enabled: false}}
-aguri: {{aguri3_executable: null, agurim_executable: null, options: []}}
+aguri: {{aguri3_executable: null, agurim_executable: null, options: ["-f", "ip and (tcp or udp)"]}}
 analysis: {{overall_ip_scope: ipv4}}
 """,
         encoding="utf-8",

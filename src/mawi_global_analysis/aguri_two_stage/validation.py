@@ -3,9 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 import io
 import pandas as pd
-import yaml
 import re
-from mawi_global_analysis.config import ExperimentConfig
+from mawi_global_analysis.config import ExperimentConfig, parse_saved_config
 from mawi_global_analysis.agurim_prime.input import CONVERTER_VERSION
 from mawi_global_analysis.flow_length import inspect_run
 from mawi_global_analysis.hashing import sha256_file,stable_json_hash
@@ -37,13 +36,29 @@ def inspect_lineage(info,root,inputs):
     equal('cache fingerprint',ref.get('fingerprint'),fp);equal('selection fingerprint',s.get('two_stage_fingerprint'),fp)
     equal('cache schema',identity.get('schema_version'),'aguri-two-stage-cache-v1');equal('basis',identity.get('basis'),mode)
     expected=settings(mode,**{k:identity['settings'][k] for k in ('threshold','heuristics','max_hashentries')});equal('settings',identity.get('settings'),expected)
-    equal('implementation',identity.get('implementation_sha256'),implementation());equal('run implementation',m.get('implementation_sha256'),implementation())
+    recorded_implementation = identity.get('implementation_sha256')
+    current_implementation = implementation()
+    if recorded_implementation != current_implementation:
+        # The initial Two-stage release used the same verifier at a different
+        # path and shared prefix.py with the removed paper selector.
+        previous_implementation = {
+            name: checksum for name, checksum in current_implementation.items()
+            if name != 'agurim_prime/binary.py'
+        }
+        previous_implementation.update({
+            'aguri_two_stage/stage.py': 'b62310a2e855797598a3396305720f0d7915a4305fe75f4a16f05041555eef9b',
+            'prefix.py': 'a730e56f0f48cc0868015415afef7d2862ecf7d726c24fd708483f23310244ad',
+        })
+        equal('implementation', recorded_implementation, previous_implementation)
+    equal('run implementation', m.get('implementation_sha256'), recorded_implementation)
     source,_,cfg=_source(info.paths['flows']);equal('canonical input',identity.get('input'),source)
     equal('run name',m.get('run_name'),info.manifest_path.parent.name)
     equal('converter version',identity.get('converter_version'),CONVERTER_VERSION)
     equal('wire version',identity.get('wire_version'),'aguri-weight-wire-v1')
     equal('canonical manifest hash',inputs['flow_manifest']['sha256'],source['manifest_sha256'])
-    saved=ExperimentConfig.model_validate(yaml.safe_load(m['config']['text']))
+    saved = parse_saved_config(m['config']['text'])
+    if saved.aguri.options == []:
+        cfg.aguri.options = []
     for section in ('flow','prefix','scan','analysis','aguri'):
         equal('config.'+section,getattr(saved,section).model_dump(),getattr(cfg,section).model_dump())
     if cfg.flow.inactive_timeout_seconds is not None or sorted(cfg.flow.protocols)!=['tcp','udp']:raise ValueError('canonical timeout/protocol mismatch')

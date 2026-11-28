@@ -123,36 +123,9 @@ shared histogram settings, provenance consistency, scratch cleanup, safe HTML,
 CLI behavior and no overwrites. This is implementation verification only.
 No real MAWI data run, real-data validation or research conclusion is claimed.
 
-Verification on 2026-10-30 (Python 3.12 repository environment):
-
 ```sh
-.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_normalized24.py
-# 34 passed
-.venv/bin/python -m pytest -q -p no:cacheprovider
-# 636 passed, 3 failed
-git diff --check
-# passed
+uv run pytest -q tests/test_normalized24.py
 ```
-
-The three full-suite failures were reproduced before this change (baseline:
-602 passed, the same three failed). They concern the existing Notebook 06 and
-were left unchanged to preserve the requested Notebook boundary:
-
-- `tests/unit/test_flow_length.py::test_failed_notebook_rerun_cannot_display_or_export_previous_results`
-- `tests/unit/test_flow_length_individual.py::test_main_notebook_reruns_analysis_from_cache_and_keeps_legacy_exports`
-- `tests/unit/test_flow_length_individual.py::test_eighteen_ledger_prefixes_display_twenty_inline_targets_without_files`
-
-A synthetic HTML was loaded through a temporary localhost preview, then the
-browser was put offline. Search by native prefix, sorting, zero-flow details,
-the union and IPv4 references, detail collapse/expand and mobile width were
-verified; no application errors or additional requests occurred. Direct
-`file://` navigation was blocked by the browser automation tool, so this is
-offline interaction verification after initial document loading, rather than
-an automated direct-file navigation check.
-
-One independent review identified missing contradictory Aguri-producer checks
-and external Aguri-cache output protection. Both were reproduced with failing
-tests and fixed; the final test counts above include those regressions.
 
 ## Source organization
 

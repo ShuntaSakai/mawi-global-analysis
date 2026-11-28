@@ -275,12 +275,13 @@ def _write_csvs(db, stage, dataset, run):
 
 
 def aggregate_run(root: Path, dataset_id: str, run_name: str, *, output_dir: Path,
-                  scratch_dir: Path | None = None, expected_prefix_count: int = 18, progress=None) -> Path:
+                  scratch_dir: Path | None = None, expected_prefix_count: int | None = None,
+                  progress=None) -> Path:
     output=Path(output_dir).resolve()
     if output.exists():
         raise FileExistsError(f'existing output protected: {output}')
     info=inspect_run(root,dataset_id,run_name,verify_content_hashes=False)
-    if len(info.selected_prefixes)!=expected_prefix_count:
+    if expected_prefix_count is not None and len(info.selected_prefixes)!=expected_prefix_count:
         raise ValueError(f'selected prefix count: expected {expected_prefix_count}, got {len(info.selected_prefixes)}')
     scratch=Path(scratch_dir) if scratch_dir else Path(tempfile.gettempdir())
     if not scratch.is_dir():

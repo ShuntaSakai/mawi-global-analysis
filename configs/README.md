@@ -5,8 +5,9 @@
 
 ここには実験設定のみを置き、PCAP、生成結果、Notebook 固有の表示設定は置きません。
 
-主な設定は `baseline.yaml`、`paper_legacy.yaml`、`threshold_exploration.yaml`、
-`scan_source_driven_removal.yaml` です。
+`baseline.yaml`、`threshold_exploration.yaml`、`scan_source_driven_removal.yaml` は
+すべて Aguri3 の `options` に `["-f", "ip and (tcp or udp)"]` を指定します。
+PCAP からの選定ではこのフィルタが必須です。
 
 実行方法と実データの注意点は [実データ実行 runbook](../docs/guide/real-data-execution-runbook.md)、
 全体の入口は [ルート README](../README.md) を参照してください。
