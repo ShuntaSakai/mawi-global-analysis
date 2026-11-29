@@ -1,0 +1,340 @@
+"""Synthetic saved artifacts only: these tests do not validate real MAWI data."""
+from __future__ import annotations
+
+from fractions import Fraction
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from mawi_global_analysis.config import load_config
+from mawi_global_analysis.flow_size_ks import analysis, metrics
+from mawi_global_analysis.flow_stage import FLOW_COLUMNS, FLOW_SCHEMA_VERSION
+from mawi_global_analysis.hashing import flow_fingerprint, flow_generation_config, sha256_file
+from mawi_global_analysis.membership import build_membership
+from mawi_global_analysis.prefix import build_corrected_prefix_ledger
+
+ROOT = Path(__file__).resolve().parents[1]
+P26, P25, EMPTY = '192.0.2.0/26', '198.51.100.0/25', '198.18.0.7/32'
+
+
+# ---------------------------------------------------------------- metrics
+
+def _brute_force(left: dict[int, int], right: dict[int, int]) -> tuple[Fraction, int]:
+    a = np.repeat(list(left), list(left.values()))
+    b = np.repeat(list(right), list(right.values()))
+    best, where = Fraction(-1), None
+    for x in sorted(set(left) | set(right)):
+        diff = abs(Fraction(int((a <= x).sum()), len(a)) - Fraction(int((b <= x).sum()), len(b)))
+        if diff > best:
+            best, where = diff, x
+    return best, where
+
+
+def test_exact_ks_matches_brute_force_and_independent_numpy():
+    rng = np.random.default_rng(20260408)
+    for _ in range(300):
+        tables = []
+        for _side in range(2):
+            sizes = rng.choice(np.arange(1, 40), size=int(rng.integers(1, 12)), replace=False)
+            tables.append({int(s): int(rng.integers(1, 50)) for s in sizes})
+        result = metrics.ks_exact(*tables)
+        expected, where = _brute_force(*tables)
+        assert result.distance == expected
+        assert result.x_star == where
+        assert abs(metrics.ks_numpy(*tables) - float(expected)) < 1e-12
+        assert abs(result.left_cdf - result.right_cdf) == result.distance
+
+
+def test_ks_boundaries_and_validation():
+    same = metrics.ks_exact({1: 3, 5: 1}, {1: 6, 5: 2})
+    assert same.distance == 0 and same.x_star == 1
+    disjoint = metrics.ks_exact({1: 4}, {7: 2})
+    assert disjoint.distance == 1 and disjoint.x_star == 1
+    assert metrics.ks_exact({1: 1, 3: 1}, {2: 1}).distance == Fraction(1, 2)
+    for bad in ({}, {0: 1}, {1: 0}, {1.5: 1}, {True: 1}):
+        with pytest.raises(ValueError):
+            metrics.ks_exact(bad, {1: 1})
+
+
+# ---------------------------------------------------------------- saved run
+
+@pytest.fixture
+def saved(tmp_path):
+    root = tmp_path / 'source'
+    run = root / 'results/fixture/baseline'
+    cache = root / 'data/fixture/processed/flows/cache'
+    run.mkdir(parents=True)
+    cache.mkdir(parents=True)
+    text = (ROOT / 'configs/baseline.yaml').read_text()
+    cfg = load_config(ROOT / 'configs/baseline.yaml')
+    ledger = build_corrected_prefix_ledger(pd.DataFrame({
+        'src_prefix': [P26, '192.0.2.64/26', P25, EMPTY],
+        'dst_prefix': ['*', '*', '*', '203.0.112.0/23']}), cfg)
+    endpoints = [('192.0.2.1', '203.0.113.1'), ('203.0.113.1', '192.0.2.200'),
+                 ('192.0.2.2', '198.51.100.2'), ('198.51.100.3', '198.51.100.4'),
+                 ('203.0.113.2', '203.0.113.3'), ('2001:db8::1', '2001:db8::2')]
+    rows = []
+    for i, ((src, dst), packets) in enumerate(zip(endpoints, [1, 2, 10, 4, 100, 9])):
+        row = dict.fromkeys(FLOW_COLUMNS, 0)
+        row.update(flow_id=f'f{i}', ip_version=6 if ':' in src else 4, src_ip=src, dst_ip=dst,
+                   packet_count=packets, packets_from_src=packets, packets_from_dst=0,
+                   protocol=17 if i == 3 else 6, byte_count=packets * 100 + i,
+                   frame_byte_count=packets * 100 + i)
+        rows.append(row)
+    flows = pd.DataFrame(rows, columns=FLOW_COLUMNS)
+    tables = {'flows': (cache / 'flows.csv', flows), 'prefixes': (run / 'prefixes.csv', ledger),
+              'flow_prefix_membership': (run / 'flow_prefix_membership.csv', build_membership(flows, ledger))}
+    artifacts = {}
+    for name, (path, frame) in tables.items():
+        frame.to_csv(path, index=False)
+        artifacts[name] = {'path': str(path.relative_to(root)), 'row_count': len(frame)}
+    sha = 'a' * 64
+    fp = flow_fingerprint(sha, cfg, FLOW_SCHEMA_VERSION)
+    fm = cache / 'flow_manifest.json'
+    fm.write_text(json.dumps(dict(input_sha256=sha, fingerprint=fp, row_count=len(flows),
+                                  flow_config=flow_generation_config(cfg), schema_version=FLOW_SCHEMA_VERSION)))
+    manifest = dict(status='success', dataset_id='fixture', evidence_level='synthetic_fixture',
+                    input={'sha256': sha}, config={'text': text, 'hash': hashlib.sha256(text.encode()).hexdigest()},
+                    artifacts=artifacts, cache={'flows': {'fingerprint': fp, 'manifest_path': str(fm.relative_to(root))}})
+    (run / 'run_manifest.json').write_text(json.dumps(manifest))
+    return root, run / 'run_manifest.json', tables
+
+
+def _rewrite(saved, name, frame):
+    path, _ = saved[2][name]
+    frame.to_csv(path, index=False)
+    manifest = json.loads(saved[1].read_text())
+    manifest['artifacts'][name]['row_count'] = len(frame)
+    saved[1].write_text(json.dumps(manifest))
+
+
+def _analyze(saved, **kwargs):
+    return analysis.analyze_run(saved[0], 'fixture', 'baseline', chunksize=kwargs.pop('chunksize', 2), **kwargs)
+
+
+def test_native_populations_overall_and_exact_ks(saved):
+    result = _analyze(saved)
+    assert result.overall.frequencies == {1: 1, 2: 1, 10: 1, 4: 1, 100: 1}
+    assert (result.overall.flow_count, result.overall.packet_total) == (5, 117)
+    assert result.overall.byte_total == sum(p * 100 + i for i, p in enumerate([1, 2, 10, 4, 100]))
+    assert result.audit['ipv6_flows_excluded'] == 1
+    by_prefix = {item.prefix: item for item in result.prefixes}
+    assert set(by_prefix) == {P26, '192.0.2.64/26', P25, EMPTY}
+    # Native /26 only: f1 (192.0.2.200) is inside the /24 but outside both /26s.
+    assert by_prefix[P26].population.frequencies == {1: 1, 10: 1}
+    assert by_prefix[P26].ks.distance == Fraction(3, 10) and by_prefix[P26].ks.x_star == 1
+    assert by_prefix[P25].population.frequencies == {10: 1, 4: 1}
+    assert by_prefix[P25].ks.distance == Fraction(2, 5) and by_prefix[P25].ks.x_star == 2
+    assert by_prefix[P25].population.byte_total == 1002 + 403
+    assert by_prefix[EMPTY].population.flow_count == 0 and by_prefix[EMPTY].ks is None
+
+
+def test_chunk_size_does_not_change_results(saved):
+    small, large = _analyze(saved, chunksize=1), _analyze(saved, chunksize=1000)
+    assert small.overall == large.overall
+    assert [(p.prefix, p.population, p.ks) for p in small.prefixes] == \
+           [(p.prefix, p.population, p.ks) for p in large.prefixes]
+
+
+@pytest.mark.parametrize('corrupt', ['drop', 'swap', 'unknown'])
+def test_saved_native_membership_must_match_endpoints(saved, corrupt):
+    membership = saved[2]['flow_prefix_membership'][1].copy()
+    native = membership.index[(membership.analysis_scope == 'native')
+                              & (membership.analysis_prefix == P26)]
+    if corrupt == 'drop':
+        membership = membership.drop(native[0])
+    elif corrupt == 'swap':
+        membership.loc[native[0], 'flow_id'] = 'f4'
+    else:
+        membership.loc[native[0], 'analysis_prefix'] = '203.0.113.0/24'
+    _rewrite(saved, 'flow_prefix_membership', membership)
+    with pytest.raises(ValueError, match='membership'):
+        _analyze(saved)
+
+
+@pytest.mark.parametrize('column,value,message', [
+    ('protocol', 1, 'TCP'), ('packet_count', 0, 'packet_count'), ('src_ip', '192.0.2.300', 'IPv4')])
+def test_invalid_flows_stop(saved, column, value, message):
+    flows = saved[2]['flows'][1].copy().astype(object)
+    flows.loc[4, column] = value
+    _rewrite(saved, 'flows', flows)
+    with pytest.raises(ValueError, match=message):
+        _analyze(saved)
+
+
+def test_export_is_new_directory_with_bound_files(saved, tmp_path):
+    out = analysis.export_results(_analyze(saved), tmp_path / 'bundle')
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['schema_version'] == analysis.SCHEMA
+    for name, record in summary['files'].items():
+        assert sha256_file(out / name) == record['sha256']
+    stats = pd.read_csv(out / 'prefix_stats.csv', dtype=str, keep_default_na=False)
+    row = stats.set_index('prefix').loc[P25]
+    assert (row.ks_numerator, row.ks_denominator, row.x_star) == ('2', '5', '2')
+    assert row.overall_cdf_at_x_star == '2/5' and row.prefix_cdf_at_x_star == '0/1'
+    with pytest.raises(FileExistsError):
+        analysis.export_results(_analyze(saved), out)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['bundle', 'source']
+
+
+# ---------------------------------------------------------------- figures
+
+@pytest.fixture
+def bundle(saved, tmp_path):
+    return analysis.export_results(_analyze(saved), tmp_path / 'bundle')
+
+
+@pytest.fixture
+def font():
+    from mawi_global_analysis.flow_size_ks.figure import resolve_font
+    try:
+        return resolve_font()
+    except RuntimeError:
+        pytest.skip('no Japanese font available to matplotlib')
+
+
+def test_bundle_tampering_is_detected(bundle):
+    from mawi_global_analysis.flow_size_ks.figure import load_bundle
+    path = bundle / 'prefix_stats.csv'
+    path.write_text(path.read_text().replace(',2,5,2,', ',1,5,2,'))
+    with pytest.raises(ValueError, match='checksum'):
+        load_bundle(bundle)
+    summary = json.loads((bundle / 'summary.json').read_text())
+    summary['files']['prefix_stats.csv']['sha256'] = sha256_file(path)
+    (bundle / 'summary.json').write_text(json.dumps(summary))
+    with pytest.raises(ValueError, match='KS'):
+        load_bundle(bundle)
+
+
+@pytest.mark.parametrize('key,expected', [
+    ('ks', [P25, P26, '192.0.2.64/26', EMPTY]),
+    ('packets', [P25, P26, '192.0.2.64/26', EMPTY]),
+    ('bytes', [P25, P26, '192.0.2.64/26', EMPTY]),
+    ('flows', [P26, P25, '192.0.2.64/26', EMPTY]),  # equal counts: network address order
+])
+def test_panels_follow_sort_key_and_draw_exact_ecdf(bundle, font, key, expected):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.figure import build_figure, load_bundle
+    data = load_bundle(bundle)
+    figure, ordered, axes = build_figure(data, key, font)
+    try:
+        assert [r.prefix for r in ordered] == expected
+        for ax, record in zip(axes, ordered):
+            assert ax.get_title(loc='left').startswith(f'{ordered.index(record) + 1}. {record.prefix}')
+            steps = [line for line in ax.get_lines() if line.get_drawstyle() == 'steps-post']
+            assert ax.xaxis.get_ticklabels()[0].get_visible()  # 4 panels: one row, all labelled
+            tables = [data.overall] + ([record.frequencies] if record.frequencies else [])
+            assert len(steps) == len(tables)
+            for line, table in zip(steps, tables):
+                total = sum(table.values())
+                xs, ys = line.get_xdata(), line.get_ydata()
+                for size in table:  # matplotlib's own ECDF equals the exact CDF at every support point
+                    exact = sum(n for s, n in table.items() if s <= size) / total
+                    assert ys[np.flatnonzero(xs == size)[-1]] == pytest.approx(exact, abs=1e-12)
+            arrows = [child for child in ax.texts if getattr(child, 'arrow_patch', None)]
+            assert len(arrows) == (1 if record.ks_distance else 0)
+            if arrows:
+                (x0, y0), (x1, y1) = arrows[0].xyann, arrows[0].xy
+                assert x0 == x1 == record.x_star
+                assert abs(y1 - y0) == pytest.approx(float(record.ks_distance), abs=1e-12)
+    finally:
+        plt.close(figure)
+
+
+def test_render_and_dashboard_through_cli(bundle, font, tmp_path):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    assert main(['render', '--input', str(bundle), '--font', font]) == 0
+    figures = bundle / 'figures'
+    names = sorted(p.name for p in figures.iterdir())
+    assert names == sorted(['dashboard.html', 'figures.json'] +
+                           [f'flow_size_ks_{k}.{e}' for k in ('ks', 'packets', 'bytes', 'flows') for e in ('pdf', 'png')])
+    html = (figures / 'dashboard.html').read_text()
+    assert html.count('<section data-key=') == 4 and 'KS値順' in html and P25 in html
+    assert main(['render', '--input', str(bundle), '--font', font]) == 1  # never overwrites
+
+
+def test_cli_aggregate(saved, tmp_path):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    args = ['aggregate', '--root', str(saved[0]), '--dataset', 'fixture', '--run', 'baseline',
+            '--output', str(tmp_path / 'cli'), '--chunksize', '1']
+    assert main(args) == 0
+    assert (tmp_path / 'cli' / 'summary.json').is_file()
+    assert main(args) == 1
+
+
+def test_selected_native_24_uses_native_rows_only(saved):
+    cfg = load_config(ROOT / 'configs/baseline.yaml')
+    ledger = build_corrected_prefix_ledger(pd.DataFrame({
+        'src_prefix': [P26, P25, '203.0.113.0/24'], 'dst_prefix': ['*', '*', '*']}), cfg)
+    flows = saved[2]['flows'][1]
+    _rewrite(saved, 'prefixes', ledger)
+    _rewrite(saved, 'flow_prefix_membership', build_membership(flows, ledger))
+    by_prefix = {item.prefix: item for item in _analyze(saved).prefixes}
+    assert by_prefix['203.0.113.0/24'].population.frequencies == {1: 1, 2: 1, 100: 1}
+
+
+def test_leading_zero_ipv4_is_rejected(saved):
+    flows = saved[2]['flows'][1].copy().astype(object)
+    flows.loc[4, 'src_ip'] = '203.0.113.02'
+    _rewrite(saved, 'flows', flows)
+    with pytest.raises(ValueError, match='IPv4'):
+        _analyze(saved)
+
+
+def test_cross_check_failure_is_reported_by_cli(saved, tmp_path, monkeypatch, capsys):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    monkeypatch.setattr(analysis, 'ks_numpy', lambda *_: 2.0)
+    assert main(['aggregate', '--root', str(saved[0]), '--dataset', 'fixture', '--run', 'baseline',
+                 '--output', str(tmp_path / 'never')]) == 1
+    assert 'cross-check' in capsys.readouterr().err
+    assert not (tmp_path / 'never').exists()
+
+
+def _synthetic_bundle(tmp_path, tables: dict[str, dict[int, int]], overall: dict[int, int]):
+    def population(table):
+        result = analysis.Population()
+        sizes = np.repeat(np.array(list(table), dtype=np.int64), list(table.values()))
+        result.add(sizes, sizes * 10)
+        return result
+    items = [analysis.PrefixResult(prefix, int(prefix.split('/')[1]), population(table),
+                                   metrics.ks_exact(overall, table)) for prefix, table in tables.items()]
+    result = analysis.AnalysisResult('synthetic', 'unit', population(overall), items, {}, {})
+    return analysis.export_results(result, tmp_path / 'synthetic')
+
+
+def test_zero_distance_and_partial_last_row(tmp_path, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.figure import build_figure, load_bundle
+    overall = {1: 60, 2: 20, 5: 15, 40: 5}
+    tables = {f'10.0.0.{i}/32': {1: 6 - i % 3, 5: 2 + i, 40: 1} for i in range(5)}
+    tables['10.0.1.0/24'] = {1: 12, 2: 4, 5: 3, 40: 1}  # same shape as Overall: D = 0
+    data = load_bundle(_synthetic_bundle(tmp_path, tables, overall))
+    figure, ordered, axes = build_figure(data, 'ks', font)
+    try:
+        assert len(axes) == 6  # rows of 4 and 2
+        zero = axes[[r.prefix for r in ordered].index('10.0.1.0/24')]
+        assert 'D=0' in zero.get_title(loc='left') and 'x*' not in zero.get_title(loc='left')
+        assert not [c for c in zero.texts if getattr(c, 'arrow_patch', None)]
+        for index in (2, 3, 4, 5):  # every column's lowest panel shows x tick labels
+            assert any(label.get_visible() for label in axes[index].xaxis.get_ticklabels())
+    finally:
+        plt.close(figure)
+
+
+def test_render_is_atomic_on_failure(bundle, font, monkeypatch):
+    from mawi_global_analysis.flow_size_ks import dashboard
+    monkeypatch.setattr(dashboard, 'write_dashboard', lambda *a, **k: (_ for _ in ()).throw(ValueError('boom')))
+    with pytest.raises(ValueError, match='boom'):
+        dashboard.render_all(bundle, font=font)
+    assert sorted(p.name for p in bundle.iterdir()) == ['frequencies.csv', 'prefix_stats.csv', 'summary.json']
+
+
+def test_prefix_frequencies_must_be_within_overall(tmp_path):
+    from mawi_global_analysis.flow_size_ks.figure import load_bundle
+    out = _synthetic_bundle(tmp_path, {'10.0.0.1/32': {3: 1}}, {1: 5})
+    with pytest.raises(ValueError, match='subset'):
+        load_bundle(out)

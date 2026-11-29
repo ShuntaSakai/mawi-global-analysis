@@ -68,6 +68,12 @@ AI エージェント向けの参照順と研究契約は [docs/agent/](docs/age
 選定済み台帳を使う別リポジトリの全 IPv4 プロトコル集計については
 [研究契約](docs/agent/research-contract.md#artifact-boundaries-and-reproducibility)を参照してください。
 
+## フローサイズ分布とKS値
+
+baseline runの各native PrefixとOverall IPv4のフローサイズ分布を比較し、KS値つきの論文用の図
+（4種類の並び順）と切り替え用ダッシュボードを作れます。
+[フローサイズKSガイド](docs/guide/flow-size-ks.md)を参照してください。
+
 ## プレフィックス分布ダッシュボード
 
 保存済みflow-lengthキャッシュから、オフラインで閲覧できる単体HTMLを生成できます。

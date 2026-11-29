@@ -165,3 +165,16 @@ common downstream protocol counters, the same PCAP/window and src OR dst to all
 three groups, including non-TCP/UDP IPv4 without scan removal. Candidate scope
 remains TCP/UDP. See [the Random guide](../guide/random-prefix-selection.md) for
 hash encodings, provenance boundaries, synthetic evidence and lab commands.
+
+## Flow-size KS versus Overall (native prefixes)
+
+The thesis comparison of Overall versus selected prefixes reads one saved
+corrected baseline run. Flow size is canonical `packet_count`. Overall is every
+canonical IPv4 TCP/UDP flow of the run; IPv6 is excluded. Each prefix is a
+**native** `selected_for_analysis` CIDR without /24 normalization, populated by
+IPv4 `src_ip OR dst_ip`, recomputed from canonical endpoints and required to
+match the saved native edges (count and order-independent flow_id fingerprint).
+KS is the exact descriptive `max |F_Overall - F_Prefix|` over the union support
+with integer arithmetic; `x*` is the smallest arg max; no p-value is reported.
+Rendering reads only the exported bundle, rechecks its hashes and recomputes
+every KS before drawing. See [the flow-size KS guide](../guide/flow-size-ks.md).
