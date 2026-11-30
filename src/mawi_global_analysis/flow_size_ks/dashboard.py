@@ -101,6 +101,11 @@ def render_all(bundle_dir: Path, figures_dir: Path | None = None, *, font: str |
     temporary directory first, so a failure never leaves a partial result.
     """
     bundle_path = Path(bundle_dir).expanduser().resolve()
+    if not (bundle_path / 'summary.json').is_file():
+        raise FileNotFoundError(
+            f'集計結果（summary.json）が見つかりません: {bundle_path}。'
+            f'--input の相対パスは現在のディレクトリ {Path.cwd()} から解釈されます。'
+            'リポジトリのルートで実行するか、絶対パスを指定してください')
     target = Path(figures_dir).expanduser() if figures_dir else bundle_path / 'figures'
     if target.exists() or target.is_symlink():
         raise FileExistsError(f'figure directory already exists: {target}')

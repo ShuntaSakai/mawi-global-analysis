@@ -224,7 +224,7 @@ def test_panels_follow_sort_key_and_draw_exact_ecdf(bundle, font, key, expected)
     try:
         assert [r.prefix for r in ordered] == expected
         for ax, record in zip(axes, ordered):
-            assert ax.get_title(loc='left').startswith(f'{ordered.index(record) + 1}. {record.prefix}')
+            assert ax.get_title(loc='left').startswith(f'{record.prefix}\n')  # no rank number
             steps = [line for line in ax.get_lines() if line.get_drawstyle() == 'steps-post']
             assert ax.xaxis.get_ticklabels()[0].get_visible()  # 4 panels: one row, all labelled
             tables = [data.overall] + ([record.frequencies] if record.frequencies else [])
@@ -338,3 +338,20 @@ def test_prefix_frequencies_must_be_within_overall(tmp_path):
     out = _synthetic_bundle(tmp_path, {'10.0.0.1/32': {3: 1}}, {1: 5})
     with pytest.raises(ValueError, match='subset'):
         load_bundle(out)
+
+
+@pytest.mark.parametrize('value', ['', '.', 'missing-font.otf'])
+def test_render_rejects_bad_font_file_without_traceback(bundle, value, capsys):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    assert main(['render', '--input', str(bundle), '--font-file', value]) == 1
+    assert '--font-file' in capsys.readouterr().err
+    assert not (bundle / 'figures').exists()
+
+
+def test_render_reports_missing_bundle_relative_to_cwd(bundle, monkeypatch, capsys):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    monkeypatch.chdir(bundle)  # the relative --input below no longer points at the bundle
+    assert main(['render', '--input', 'results/202604081400/flow-size/bundle']) == 1
+    error = capsys.readouterr().err
+    assert 'summary.json' in error and str(bundle) in error
+    assert sorted(p.name for p in bundle.iterdir()) == ['frequencies.csv', 'prefix_stats.csv', 'summary.json']

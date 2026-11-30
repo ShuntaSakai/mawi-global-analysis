@@ -26,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument('--input', type=Path, required=True, help='directory written by aggregate')
     render.add_argument('--figures', type=Path, default=None, help='new directory (default: <input>/figures)')
     render.add_argument('--font', default=None, help='matplotlib font family name')
-    render.add_argument('--font-file', type=Path, default=None, help='font file to register (e.g. HaranoAjiGothic-Regular.otf)')
+    render.add_argument('--font-file', type=str, default=None, help='font file to register (e.g. HaranoAjiGothic-Regular.otf)')
     render.add_argument('--dpi', type=int, default=300)
     args = parser.parse_args(argv)
     try:
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
             figures = render_all(args.input, args.figures, font=args.font,
                                  font_file=args.font_file, dpi=args.dpi)
             print(f'wrote figures and dashboard to {figures}')
-    except (FileExistsError, FileNotFoundError, ValueError, RuntimeError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1
     return 0

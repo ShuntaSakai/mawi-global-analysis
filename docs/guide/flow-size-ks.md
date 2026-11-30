@@ -35,6 +35,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
   --input results/202604081400/flow-size-ks-<baseline run名>
 ```
 
+- コマンドはリポジトリのルートで実行する（`--input` などの相対パスは現在のディレクトリから解釈される）。
 - `--skip-content-hash` は大きな入力CSVのSHA-256照合だけを省略する（行数・所属の照合は行う）。
 - 出力先が既にあれば上書きせず停止する。`render` は一時ディレクトリに全ファイルを作ってから
   `figures/` へ一括で移すので、途中で失敗しても中途半端な出力は残らない。
@@ -58,11 +59,13 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
 - 4列のパネル（32件なら8行）。各パネルにOverall（灰）とPrefix（青）のECDFを
   `matplotlib.axes.Axes.ecdf(weights=度数)` で描く。x軸は対数で全パネル共通。
 - x* の位置に、2本のCDFの差（= D）を赤い縦線で示す。
-- 見出しは「順位. Prefix」「D・x*・n（フロー数）」。D=0（分布が一致）のときは x* を示さない。並び順は降順、同値はネットワークアドレス順。
+- 見出しは「Prefix」「D・x*・n（フロー数）」。順位の番号はIPv4アドレスと紛らわしいので付けない（順位はダッシュボードの表で確認する）。D=0（分布が一致）のときは x* を示さない。並び順は降順、同値はネットワークアドレス順。
 - 日本語フォントは原ノ味角ゴシック → ヒラギノ → Noto Sans CJK JP → IPAexゴシックの順に探す。
   見つからなければ停止する（豆腐にしない）。`--font` または `--font-file` で指定できる。
   原ノ味はTeX Liveに含まれるが、matplotlibに登録されていないことが多いので
-  `--font-file "$(kpsewhich HaranoAjiGothic-Regular.otf)"` を使う。
+  `--font-file "$(kpsewhich HaranoAjiGothic-Regular.otf)"` を使う。先に `kpsewhich HaranoAjiGothic-Regular.otf`
+  単体でパスが表示されることを確認する（TeX Liveが無い環境では空になり、`--font-file` が空のため停止する）。
+  利用できる日本語フォントは `fc-list :lang=ja family` で確認できる。
 - PDFはフォントを埋め込む（`pdf.fonttype=42`）。
 - 作図前に `summary.json` のハッシュを照合し、全PrefixのKS値を度数から再計算して
   `prefix_stats.csv` と一致することを確認する。

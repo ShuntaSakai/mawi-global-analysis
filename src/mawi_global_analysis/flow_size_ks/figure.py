@@ -154,7 +154,12 @@ def sort_records(records: list[PrefixRecord], key: str) -> list[PrefixRecord]:
 def resolve_font(name: str | None = None, font_file: Path | None = None) -> str:
     """Return a Japanese-capable font family; never fall back silently to tofu."""
     if font_file is not None:
-        font_manager.fontManager.addfont(str(font_file))
+        font_path = Path(font_file)
+        # An empty shell substitution such as "$(kpsewhich missing.otf)" arrives as ''/'.'.
+        if not str(font_file).strip() or not font_path.is_file():
+            raise ValueError(f'--font-file はフォントファイルを指定してください（受け取った値: {str(font_file)!r}）。'
+                             'kpsewhich の結果が空のときは、そのフォントがインストールされていません')
+        font_manager.fontManager.addfont(str(font_path))
         name = name or font_manager.FontProperties(fname=str(font_file)).get_name()
     available = {font.name for font in font_manager.fontManager.ttflist}
     if name is not None:
@@ -205,7 +210,7 @@ def build_figure(bundle: Bundle, key: str, font: str):
                                     figsize=(FIGURE_WIDTH_MM * MM, height * MM), layout='constrained')
         figure.get_layout_engine().set(w_pad=0.6 * MM, h_pad=0.6 * MM, hspace=0.02, wspace=0.02)
         axes = list(grid.flat)
-        for index, (ax, record) in enumerate(zip(axes, ordered), start=1):
+        for ax, record in zip(axes, ordered):
             _ecdf(ax, bundle.overall, x_max, color=OVERALL_COLOR, lw=0.8)
             if record.frequencies:
                 _ecdf(ax, record.frequencies, x_max, color=PREFIX_COLOR, lw=0.9)
@@ -219,7 +224,8 @@ def build_figure(bundle: Bundle, key: str, font: str):
                 detail = 'D=0（分布が一致）'
             else:
                 detail = 'D=—（フローなし）'
-            ax.set_title(f'{index}. {record.prefix}\n{detail}  n={record.flow_count:,}',
+            # No rank number: "1. 10.0.0.0/8" reads like an IPv4 address.
+            ax.set_title(f'{record.prefix}\n{detail}  n={record.flow_count:,}',
                          loc='left', fontsize=5.8, pad=1.5, linespacing=1.1)
         for ax in axes[len(ordered):]:
             ax.set_axis_off()
@@ -246,7 +252,7 @@ def build_figure(bundle: Bundle, key: str, font: str):
         figure.supxlabel('フローサイズ x（フローあたりのパケット数、対数軸）', fontsize=7)
         figure.supylabel('累積割合 F(x)', fontsize=7)
         handles = [Line2D([], [], color=OVERALL_COLOR, lw=1.0, label='Overall（IPv4 TCP/UDP全フロー）'),
-                   Line2D([], [], color=PREFIX_COLOR, lw=1.0, label='各Prefix（native）'),
+                   Line2D([], [], color=PREFIX_COLOR, lw=1.0, label='各Prefix'),
                    Line2D([], [], color=ARROW_COLOR, lw=0, marker='|', markersize=7,
                           markeredgewidth=0.9, label='KS値 D（差が最大となる x* での縦の差）')]
         figure.legend(handles=handles, loc='outside upper center', ncol=3, frameon=False, fontsize=6.5,
