@@ -117,7 +117,8 @@ the fix and passed after expected source hashes were pinned before inspection.
 `mawi_global_analysis.flow_size_ks` aggregates exact per-native-prefix
 flow-size frequencies and exact KS versus Overall IPv4 from a saved baseline run
 (`aggregate`), then renders 4-column paper PDFs/PNGs for the KS, packet, byte and
-flow-count orders plus a sort-switching offline HTML (`render`). Synthetic tests
+flow-count orders, a KS-versus-flow-count scatter (`ks_vs_flow_count.pdf/png`)
+plus a sort-switching offline HTML (`render`). Synthetic tests
 only (`tests/test_flow_size_ks.py`); the 202604081400 baseline run has not been
 processed with it here. See [the flow-size KS guide](../guide/flow-size-ks.md).
 

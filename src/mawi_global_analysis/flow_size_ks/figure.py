@@ -8,6 +8,9 @@ Each panel draws both ECDFs with ``matplotlib.axes.Axes.ecdf`` (weights =
 integer frequencies), i.e. the library computes the step functions itself, and
 marks ``x*`` with a double arrow between the two CDF values. The same Figure is
 saved as PDF (paper) and PNG (dashboard), so both show identical content.
+
+A second, standalone figure plots every prefix's KS value ``D`` against its flow
+count ``n`` (log axis), from the same verified records as the panel titles.
 """
 from __future__ import annotations
 
@@ -40,6 +43,10 @@ COLUMNS = 4
 PANEL_HEIGHT_MM = 22
 HEADER_MM = 14
 FOOTER_MM = 12
+# KS value versus prefix flow count: one standalone panel (0.7 \textwidth).
+SCATTER_NAME = 'ks_vs_flow_count'
+SCATTER_WIDTH_MM = 105
+SCATTER_HEIGHT_MM = 70
 SORT_KEYS: dict[str, tuple[str, str]] = {
     'ks': ('KS値順', 'ks_distance'),
     'packets': ('パケット数順', 'packet_count_total'),
@@ -260,9 +267,51 @@ def build_figure(bundle: Bundle, key: str, font: str):
     return figure, ordered, axes[:len(ordered)]
 
 
+def build_ks_flow_scatter(bundle: Bundle, font: str):
+    """Return ``(figure, axes, plotted_records)``: one point per prefix at (n, D).
+
+    ``n`` is the prefix flow count and ``D`` its exact KS value, both from the
+    verified bundle (the same values as the panel titles). A prefix with no flows
+    has no KS value and is not plotted; ``D = 0`` is plotted. Points follow the
+    flow-count order so that ``plotted_records[i]`` is the i-th scatter offset.
+    """
+    plotted = [r for r in sort_records(bundle.prefixes, 'flows') if r.ks_distance is not None]
+    if not plotted:
+        raise ValueError('no prefix has flows; cannot draw KS versus flow count')
+    xs = [r.flow_count for r in plotted]
+    ys = [float(r.ks_distance) for r in plotted]
+    with plt.rc_context(_style(font)):
+        figure, ax = plt.subplots(figsize=(SCATTER_WIDTH_MM * MM, SCATTER_HEIGHT_MM * MM),
+                                  layout='constrained')
+        ax.scatter(xs, ys, s=14, color=PREFIX_COLOR, edgecolors='white', linewidths=0.4, zorder=3)
+        ax.set_xscale('log')
+        # Multiplicative margins (log space) keep the outermost points (e.g. n = 1) off the spines.
+        ax.set_xlim(min(xs) / 1.6, max(xs) * 1.6)
+        ax.set_ylim(-0.04, 1.04)
+        ax.xaxis.set_major_locator(LogLocator(base=10, numticks=100))
+        ax.xaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10), numticks=100))
+        ax.xaxis.set_major_formatter(LogFormatterSciNotation(base=10))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+        ax.yaxis.set_major_locator(FixedLocator([0, 0.2, 0.4, 0.6, 0.8, 1.0]))
+        ax.grid(which='major', color='0.88', lw=0.4)
+        ax.set_axisbelow(True)
+        ax.tick_params(which='both', direction='out', pad=1.5, labelsize=6.5)
+        ax.set_xlabel('Prefixのフロー数 n（対数軸）', fontsize=7)
+        ax.set_ylabel('KS値 D（Overallとの差）', fontsize=7)
+    return figure, ax, plotted
+
+
+def _save(figure, family: str, paths: dict[str, Path], title: str, dpi: int) -> None:
+    with plt.rc_context(_style(family)):
+        figure.savefig(paths['pdf'], metadata={'Title': title, 'CreationDate': None})
+        figure.savefig(paths['png'], dpi=dpi, metadata={'Software': None})
+    plt.close(figure)
+
+
 def render_figures(bundle_dir: Path, output_dir: Path | None = None, *, font: str | None = None,
                    font_file: Path | None = None, dpi: int = 300) -> dict[str, dict[str, Path]]:
-    """Write ``flow_size_ks_<key>.pdf/.png`` for every sort key into a new directory."""
+    """Write ``flow_size_ks_<key>.pdf/.png`` for every sort key and
+    ``ks_vs_flow_count.pdf/.png`` into a new directory."""
     bundle = load_bundle(bundle_dir)
     output = Path(output_dir).expanduser() if output_dir else bundle.path / 'figures'
     if output.exists():
@@ -273,15 +322,19 @@ def render_figures(bundle_dir: Path, output_dir: Path | None = None, *, font: st
     for key in SORT_KEYS:
         figure, _, _ = build_figure(bundle, key, family)
         paths = {'pdf': output / f'flow_size_ks_{key}.pdf', 'png': output / f'flow_size_ks_{key}.png'}
-        with plt.rc_context(_style(family)):
-            figure.savefig(paths['pdf'], metadata={'Title': f'Flow-size ECDF vs Overall ({key})',
-                                                   'CreationDate': None})
-            figure.savefig(paths['png'], dpi=dpi, metadata={'Software': None})
-        plt.close(figure)
+        _save(figure, family, paths, f'Flow-size ECDF vs Overall ({key})', dpi)
         written[key] = paths
+    figure, _, plotted = build_ks_flow_scatter(bundle, family)
+    paths = {'pdf': output / f'{SCATTER_NAME}.pdf', 'png': output / f'{SCATTER_NAME}.png'}
+    _save(figure, family, paths, 'KS distance vs prefix flow count', dpi)
+    written[SCATTER_NAME] = paths
+    plotted_names = {r.prefix for r in plotted}
     (output / 'figures.json').write_text(json.dumps({
         'bundle': str(bundle.path), 'bundle_summary_sha256': sha256_file(bundle.path / 'summary.json'),
         'font': family, 'dpi': dpi, 'width_mm': FIGURE_WIDTH_MM,
+        f'{SCATTER_NAME}_width_mm': SCATTER_WIDTH_MM,
+        f'{SCATTER_NAME}_excluded_prefixes': [r.prefix for r in bundle.prefixes
+                                               if r.prefix not in plotted_names],
         'files': {key: {kind: {'name': p.name, 'sha256': sha256_file(p)} for kind, p in paths.items()}
                   for key, paths in written.items()}}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return written

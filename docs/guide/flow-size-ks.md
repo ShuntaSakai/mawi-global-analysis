@@ -30,7 +30,7 @@ uv run python -m mawi_global_analysis.flow_size_ks aggregate \
   --root . --dataset 202604081400 --run <baseline run名> \
   --output results/202604081400/flow-size-ks-<baseline run名>
 
-# 2. 作図：4種類の並び順 × PDF/PNG と dashboard.html を <input>/figures/ に出力
+# 2. 作図：4種類の並び順 × PDF/PNG、KS値–フロー数の散布図、dashboard.html を <input>/figures/ に出力
 uv run python -m mawi_global_analysis.flow_size_ks render \
   --input results/202604081400/flow-size-ks-<baseline run名>
 ```
@@ -52,6 +52,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
 | `summary.json` | 入力runのmanifest・config・artifactの識別情報、コードのハッシュとgit commit、両CSVのSHA-256 |
 | `figures/flow_size_ks_<key>.pdf` | 論文用（幅150 mm = `ics-thesis.sty` の `\textwidth`）。`<key>` は `ks` / `packets` / `bytes` / `flows` |
 | `figures/flow_size_ks_<key>.png` | 上と同じFigureから保存したPNG（300 dpi） |
+| `figures/ks_vs_flow_count.pdf` / `.png` | 横軸に各Prefixのフロー数 n（対数）、縦軸にKS値 D をとった散布図（幅105 mm = 0.7`\textwidth`）。PDFとPNGは同じFigureから保存 |
 | `figures/dashboard.html` | プルダウンで並び順を切り替える単体HTML（PNGを埋め込み、下に同じ順の数値表） |
 
 ## 図
@@ -67,6 +68,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
   単体でパスが表示されることを確認する（TeX Liveが無い環境では空になり、`--font-file` が空のため停止する）。
   利用できる日本語フォントは `fc-list :lang=ja family` で確認できる。
 - PDFはフォントを埋め込む（`pdf.fonttype=42`）。
+- 散布図 `ks_vs_flow_count` は1 Prefix = 1点で、n と D はパネル見出しと同じ検証済みの値を使う。フローが無いPrefix（D が定義されない）は描かず、`figures.json` の `ks_vs_flow_count_excluded_prefixes` に記録する。D=0 の点は描く。点にPrefix名は付けない（対応はダッシュボードの表で確認する）。x軸は対数で、範囲はデータの最小・最大の1.6倍の余白。
 - 作図前に `summary.json` のハッシュを照合し、全PrefixのKS値を度数から再計算して
   `prefix_stats.csv` と一致することを確認する。
 

@@ -245,13 +245,54 @@ def test_panels_follow_sort_key_and_draw_exact_ecdf(bundle, font, key, expected)
         plt.close(figure)
 
 
+def test_ks_vs_flow_count_scatter_plots_exact_values(bundle, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.figure import build_ks_flow_scatter, load_bundle
+    data = load_bundle(bundle)
+    figure, ax, plotted = build_ks_flow_scatter(data, font)
+    try:
+        # Prefixes without flows (192.0.2.64/26, EMPTY) have no KS value and are not plotted.
+        assert [r.prefix for r in plotted] == [P26, P25]  # flow order, ties by address
+        points = ax.collections[0].get_offsets()
+        assert len(ax.collections) == 1 and len(points) == len(plotted)
+        for (x, y), record in zip(points, plotted):
+            assert x == record.flow_count
+            assert y == pytest.approx(float(record.ks_distance), abs=1e-12)
+        assert ax.get_xscale() == 'log'
+        low, high = ax.get_xlim()
+        assert low < min(points[:, 0]) and high > max(points[:, 0])
+        assert ax.get_ylim()[0] < 0 and ax.get_ylim()[1] > 1  # D in [0, 1] is never clipped
+    finally:
+        plt.close(figure)
+
+
+def test_ks_vs_flow_count_scatter_keeps_zero_distance(tmp_path, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.figure import build_ks_flow_scatter, load_bundle
+    overall = {1: 60, 2: 20, 5: 15, 40: 5}
+    tables = {'10.0.0.1/32': {5: 3}, '10.0.1.0/24': {1: 12, 2: 4, 5: 3, 40: 1}}  # second: D = 0
+    data = load_bundle(_synthetic_bundle(tmp_path, tables, overall))
+    figure, ax, plotted = build_ks_flow_scatter(data, font)
+    try:
+        values = {r.prefix: tuple(p) for r, p in zip(plotted, ax.collections[0].get_offsets())}
+        assert values['10.0.1.0/24'] == (20, 0)
+        assert values['10.0.0.1/32'][0] == 3
+    finally:
+        plt.close(figure)
+
+
 def test_render_and_dashboard_through_cli(bundle, font, tmp_path):
     from mawi_global_analysis.flow_size_ks.cli import main
     assert main(['render', '--input', str(bundle), '--font', font]) == 0
     figures = bundle / 'figures'
     names = sorted(p.name for p in figures.iterdir())
-    assert names == sorted(['dashboard.html', 'figures.json'] +
+    assert names == sorted(['dashboard.html', 'figures.json', 'ks_vs_flow_count.pdf', 'ks_vs_flow_count.png'] +
                            [f'flow_size_ks_{k}.{e}' for k in ('ks', 'packets', 'bytes', 'flows') for e in ('pdf', 'png')])
+    record = json.loads((figures / 'figures.json').read_text())
+    for kind in ('pdf', 'png'):
+        entry = record['files']['ks_vs_flow_count'][kind]
+        assert sha256_file(figures / entry['name']) == entry['sha256']
+    assert record['ks_vs_flow_count_excluded_prefixes'] == ['192.0.2.64/26', EMPTY]
     html = (figures / 'dashboard.html').read_text()
     assert html.count('<section data-key=') == 4 and 'KS値順' in html and P25 in html
     assert main(['render', '--input', str(bundle), '--font', font]) == 1  # never overwrites
