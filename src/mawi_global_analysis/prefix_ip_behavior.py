@@ -1,6 +1,6 @@
 """Run-specific, disk-backed observations for the fixed Raw sender cohort.
 
-Only saved flows-v3 and run artifacts are read. No packet parser or classifier
+Only saved flows-v4 and run artifacts are read. No packet parser or classifier
 is called. See docs/guide/prefix-ip-behavior.md for definitions and limits.
 """
 from __future__ import annotations

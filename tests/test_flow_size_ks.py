@@ -281,6 +281,48 @@ def test_ks_vs_flow_count_scatter_keeps_zero_distance(tmp_path, font):
         plt.close(figure)
 
 
+def _spearman_by_definition(xs, ys):
+    def ranks(values):  # average rank (1-based) for ties
+        return [sum(1 for w in values if w < v) + (sum(1 for w in values if w == v) + 1) / 2 for v in values]
+    rx, ry = ranks(xs), ranks(ys)
+    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
+    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    return cov / (sum((a - mx) ** 2 for a in rx) * sum((b - my) ** 2 for b in ry)) ** 0.5
+
+
+def test_spearman_matches_definition_and_handles_degenerate_input():
+    from mawi_global_analysis.flow_size_ks.figure import spearman
+    rng = np.random.default_rng(7)
+    for _ in range(200):
+        size = int(rng.integers(3, 15))
+        xs = [int(v) for v in rng.integers(1, 6, size)]  # many ties
+        ys = [float(v) for v in rng.choice([0, 0.25, 0.5, 1.0], size)]
+        if len(set(xs)) < 2 or len(set(ys)) < 2:
+            assert spearman(xs, ys) is None
+        else:
+            assert spearman(xs, ys) == pytest.approx(_spearman_by_definition(xs, ys), abs=1e-12)
+    assert spearman([1, 2, 3], [0.9, 0.5, 0.1]) == pytest.approx(-1)
+    assert spearman([1, 2], [0.1, 0.2]) is None  # fewer than 3 points
+
+
+def test_scatter_shows_spearman_in_figure(tmp_path, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.figure import build_ks_flow_scatter, load_bundle
+    overall = {1: 600, 2: 200, 5: 150, 40: 50}
+    tables = {'10.0.0.1/32': {40: 2}, '10.0.0.2/32': {5: 3, 40: 4}, '10.0.0.3/32': {1: 20, 5: 10, 40: 5},
+              '10.0.1.0/24': {1: 120, 2: 40, 5: 30, 40: 10}}
+    data = load_bundle(_synthetic_bundle(tmp_path, tables, overall))
+    figure, ax, plotted = build_ks_flow_scatter(data, font)
+    try:
+        expected = _spearman_by_definition([r.flow_count for r in plotted],
+                                           [float(r.ks_distance) for r in plotted])
+        (label,) = [c for c in ax.texts if 'Spearman' in c.get_text()]
+        assert f'{expected:.2f}'.replace('-', '−') in label.get_text() and f'{len(plotted)}件' in label.get_text()
+        assert label.get_position()[1] > 1.04  # in the empty band above every possible D
+    finally:
+        plt.close(figure)
+
+
 def test_render_and_dashboard_through_cli(bundle, font, tmp_path):
     from mawi_global_analysis.flow_size_ks.cli import main
     assert main(['render', '--input', str(bundle), '--font', font]) == 0
@@ -293,6 +335,7 @@ def test_render_and_dashboard_through_cli(bundle, font, tmp_path):
         entry = record['files']['ks_vs_flow_count'][kind]
         assert sha256_file(figures / entry['name']) == entry['sha256']
     assert record['ks_vs_flow_count_excluded_prefixes'] == ['192.0.2.64/26', EMPTY]
+    assert record['ks_vs_flow_count_spearman'] is None  # two prefixes with equal n: undefined
     html = (figures / 'dashboard.html').read_text()
     assert html.count('<section data-key=') == 4 and 'KS値順' in html and P25 in html
     assert main(['render', '--input', str(bundle), '--font', font]) == 1  # never overwrites

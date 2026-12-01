@@ -30,6 +30,14 @@ class _CaptureTruncatedUndecodable:
 
 
 _CAPTURE_TRUNCATED_UNDECODABLE = _CaptureTruncatedUndecodable()
+
+
+class _IpLengthExceedsOriginalFrame:
+    """Marks a TCP/UDP packet whose declared IP length does not fit its original frame."""
+
+
+_IP_LENGTH_EXCEEDS_ORIGINAL_FRAME = _IpLengthExceedsOriginalFrame()
+ETHERNET_HEADER_BYTES = 14
 DecodedPacket = tuple[int, int, str, int, str, int, int, int, int | None]
 
 
@@ -406,7 +414,8 @@ def _strict_pcapng_packets(
             timestamp,
             packet_block.pkt_data,
             packet_block.caplen,
-            packet_block.len,
+            # ``len`` is the whole block length; ``pkt_len`` is the original frame length.
+            packet_block.pkt_len,
         )
 
 
@@ -448,8 +457,24 @@ def iter_capture_packet_records(path: Path) -> Iterator[tuple[float, bytes, int,
 
 
 def _decode_packet(
-    frame: bytes, packet_index: int, *, capture_truncated: bool
-) -> DecodedPacket | _CaptureTruncatedUndecodable | None:
+    frame: bytes,
+    packet_index: int,
+    *,
+    capture_truncated: bool,
+    original_length: int,
+) -> (
+    DecodedPacket
+    | _CaptureTruncatedUndecodable
+    | _IpLengthExceedsOriginalFrame
+    | None
+):
+    """Decode one Ethernet frame into its flow key fields and byte sizes.
+
+    ``ip_bytes`` is the IP header's declared length (IPv4 Total Length, IPv6
+    40 + Payload Length), not the captured length, because MAWI removes
+    payloads. It must fit the record's original frame after the link header.
+    ``payload_bytes`` remains the captured transport payload.
+    """
     try:
         ethernet = dpkt.ethernet.Ethernet(frame)
     except (dpkt.dpkt.Error, ValueError, IndexError) as exc:
@@ -495,6 +520,17 @@ def _decode_packet(
             f"malformed IP address at packet {packet_index}"
         ) from exc
 
+    if ip_version == 4:
+        ip_bytes = int(network.len)
+        ip_header_bytes = int(network.hl) * 4
+    else:
+        ip_bytes = 40 + int(network.plen)
+        ip_header_bytes = 40
+    link_tags = getattr(ethernet, "vlan_tags", []) + getattr(ethernet, "mpls_labels", [])
+    link_header_bytes = ETHERNET_HEADER_BYTES + sum(tag.__hdr_len__ for tag in link_tags)
+    if ip_bytes < ip_header_bytes or link_header_bytes + ip_bytes > original_length:
+        return _IP_LENGTH_EXCEEDS_ORIGINAL_FRAME
+
     return (
         ip_version,
         protocol,
@@ -502,7 +538,7 @@ def _decode_packet(
         int(transport.sport),
         dst_ip,
         int(transport.dport),
-        len(network),
+        ip_bytes,
         len(transport.data),
         int(transport.flags) if isinstance(transport, dpkt.tcp.TCP) else None,
     )
@@ -565,7 +601,14 @@ def parse_pcap_accumulators_with_provenance(
                     frame,
                     packet_index,
                     capture_truncated=captured_length < original_length,
+                    original_length=original_length,
                 )
+                if isinstance(decoded, _IpLengthExceedsOriginalFrame):
+                    skipped_packet_counts["ip_length_exceeds_original_frame"] = (
+                        skipped_packet_counts.get("ip_length_exceeds_original_frame", 0)
+                        + 1
+                    )
+                    continue
                 if decoded is None or isinstance(
                     decoded, _CaptureTruncatedUndecodable
                 ):
@@ -622,7 +665,7 @@ def parse_pcap_accumulators_with_provenance(
                     timestamp=timestamp,
                     packet_src_ip=src_ip,
                     packet_src_port=src_port,
-                    frame_bytes=len(frame),
+                    frame_bytes=original_length,
                     ip_bytes=ip_bytes,
                     payload_bytes=payload_bytes,
                     tcp_flags=tcp_flags,

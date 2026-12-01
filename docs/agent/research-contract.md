@@ -14,8 +14,21 @@ provenance updates where applicable.
 - TCP initiation facts use `initial_syn_sender_*` and
   `initial_syn_receiver_*`. They are populated only after an observed plain
   SYN (`SYN=1`, `ACK=0`).
-- `byte_count` is the Ethernet-frame total and equals `frame_byte_count`.
-  IP bytes and transport-payload bytes remain separately recorded.
+- `byte_count` is the original Ethernet-frame total and equals
+  `frame_byte_count`: the sum of PCAP/PCAPNG record original lengths
+  (`orig_len`), including link headers; FCS presence depends on the capture.
+  MAWI removes payloads, so captured lengths are not used.
+- `ip_byte_count` sums the declared IP length (IPv4 Total Length, IPv6 40 +
+  Payload Length). A TCP/UDP packet whose declared IP length is shorter than
+  its IP header or exceeds the original frame after the Ethernet/VLAN/MPLS
+  header is skipped and counted as `ip_length_exceeds_original_frame`.
+  Frame and IP bytes match the protocol repository's `original_frame_bytes`
+  and `ip_packet_bytes`.
+- `transport_payload_byte_count` and `transport_payload_observed` still use
+  captured transport payload, which MAWI payload removal usually makes zero.
+- Flow schema `flows-v4` marks these byte definitions. `flows-v3` caches
+  counted captured lengths and are not reused; results derived from them keep
+  their packet and flow counts but not their byte totals.
 
 ## Prefix analysis
 
@@ -159,8 +172,9 @@ input order and chunking do not affect selection. No post-result seed search.
 
 Flow18/Packet15/Random18 counts and native /24-/32 versus fixed /24 granularity
 remain comparison limitations. Parent-/24 exclusion does not imply disjoint
-flow populations. Canonical captured-frame byte totals can differ from the
-protocol repository's original-frame byte totals on truncated packets. Apply
+flow populations. Canonical byte totals use original frame lengths
+(`flows-v4`), the protocol repository's original-frame definition; runs built
+on `flows-v3` used captured lengths and differ on truncated packets. Apply
 common downstream protocol counters, the same PCAP/window and src OR dst to all
 three groups, including non-TCP/UDP IPv4 without scan removal. Candidate scope
 remains TCP/UDP. See [the Random guide](../guide/random-prefix-selection.md) for

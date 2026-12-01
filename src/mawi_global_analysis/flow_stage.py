@@ -20,7 +20,7 @@ from mawi_global_analysis.models import InputContext
 from mawi_global_analysis.scan_patterns import classify_observed_tcp_pattern
 
 
-FLOW_SCHEMA_VERSION = "flows-v3"
+FLOW_SCHEMA_VERSION = "flows-v4"
 FLOW_COLUMNS = (
     "flow_id",
     "ip_version",

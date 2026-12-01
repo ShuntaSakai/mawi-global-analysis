@@ -51,7 +51,7 @@ def config(count: int, seed: int) -> dict:
                 population='observed canonical IPv4 TCP/UDP src OR dst /24s minus parents of selected Flow18 and Packet15 prefixes',
                 minimum_traffic_thresholds=[], scan_removal=False, membership='src_ip OR dst_ip',
                 source_selected_counts=dict(flow=18, packet=15),
-                canonical_byte_definition='sum of captured Ethernet frame lengths; byte_count = frame_byte_count',
+                canonical_byte_definition='sum of original Ethernet frame lengths (PCAP orig_len); byte_count = frame_byte_count',
                 downstream_byte_definition='original_frame_bytes uses original PCAP record lengths; may differ on truncation',
                 comparison_limitations=['native prefix lengths differ: Random fixed /24, source /24-/32',
                                         'selection counts remain Flow18/Packet15/Random default18',

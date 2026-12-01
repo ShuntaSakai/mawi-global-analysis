@@ -19,8 +19,8 @@ Prefix除外はフロー集合の独立性を保証しない。
 
 同じ観測点・期間・PCAP、src OR dst所属、scan除外なしで比較する。
 canonical候補はTCP/UDPのみだが、連携先のプロトコル構成比は非TCP/UDPを含むIPv4を集計する。
-canonicalのbyte_countはcaptured Ethernet frame長の合計でframe_byte_countと等しい。
-連携先のoriginal_frame_bytesはPCAPのorig_lenを使うため、snaplen切詰め時には異なる。
+canonicalのbyte_countは元のEthernet frame長（PCAPのorig_len）の合計でframe_byte_countと等しく（flows-v4）、
+連携先のoriginal_frame_bytesと同じ定義である。flows-v3で作ったrunはcaptured長の合計のため、snaplen切詰め時には異なる。
 Randomのobserved_byte_countはcanonical定義を維持する。プロトコル比較の3群には
 連携先の同一byte定義を適用し、両カウンタの同値性を仮定しない。
 

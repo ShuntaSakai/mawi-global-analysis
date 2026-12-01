@@ -10,7 +10,8 @@ marks ``x*`` with a double arrow between the two CDF values. The same Figure is
 saved as PDF (paper) and PNG (dashboard), so both show identical content.
 
 A second, standalone figure plots every prefix's KS value ``D`` against its flow
-count ``n`` (log axis), from the same verified records as the panel titles.
+count ``n`` (log axis), from the same verified records as the panel titles,
+and states their Spearman rank correlation inside the axes.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ import matplotlib
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import FixedLocator, LogFormatterSciNotation, LogLocator, NullFormatter  # noqa: E402
@@ -47,6 +49,7 @@ FOOTER_MM = 12
 SCATTER_NAME = 'ks_vs_flow_count'
 SCATTER_WIDTH_MM = 105
 SCATTER_HEIGHT_MM = 70
+SCATTER_Y_TOP = 1.16
 SORT_KEYS: dict[str, tuple[str, str]] = {
     'ks': ('KS値順', 'ks_distance'),
     'packets': ('パケット数順', 'packet_count_total'),
@@ -267,6 +270,26 @@ def build_figure(bundle: Bundle, key: str, font: str):
     return figure, ordered, axes[:len(ordered)]
 
 
+def spearman(xs: list[float], ys: list[float]) -> float | None:
+    """Spearman rank correlation (average ranks for ties); ``None`` when undefined.
+
+    Undefined means fewer than 3 points or a constant variable. Descriptive only:
+    no p-value is computed (the selected prefixes are not a random sample).
+    """
+    if len(xs) != len(ys):
+        raise ValueError('spearman needs equal-length inputs')
+    if len(xs) < 3 or len(set(xs)) < 2 or len(set(ys)) < 2:
+        return None
+    rx = pd.Series(xs, dtype='float64').rank(method='average').to_numpy()
+    ry = pd.Series(ys, dtype='float64').rank(method='average').to_numpy()
+    return float(np.corrcoef(rx, ry)[0, 1])
+
+
+def _spearman_label(rho: float | None, count: int) -> str:
+    value = '定義できない' if rho is None else f'{rho:.2f}'.replace('-', '−')
+    return f'Spearman順位相関 ρ = {value}（{count}件）'
+
+
 def build_ks_flow_scatter(bundle: Bundle, font: str):
     """Return ``(figure, axes, plotted_records)``: one point per prefix at (n, D).
 
@@ -287,7 +310,8 @@ def build_ks_flow_scatter(bundle: Bundle, font: str):
         ax.set_xscale('log')
         # Multiplicative margins (log space) keep the outermost points (e.g. n = 1) off the spines.
         ax.set_xlim(min(xs) / 1.6, max(xs) * 1.6)
-        ax.set_ylim(-0.04, 1.04)
+        # D <= 1, so the band above 1.04 is always empty and holds the correlation label.
+        ax.set_ylim(-0.04, SCATTER_Y_TOP)
         ax.xaxis.set_major_locator(LogLocator(base=10, numticks=100))
         ax.xaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10), numticks=100))
         ax.xaxis.set_major_formatter(LogFormatterSciNotation(base=10))
@@ -298,6 +322,8 @@ def build_ks_flow_scatter(bundle: Bundle, font: str):
         ax.tick_params(which='both', direction='out', pad=1.5, labelsize=6.5)
         ax.set_xlabel('Prefixのフロー数 n（対数軸）', fontsize=7)
         ax.set_ylabel('KS値 D（Overallとの差）', fontsize=7)
+        ax.text(0.985, (SCATTER_Y_TOP + 1.04) / 2, _spearman_label(spearman(xs, ys), len(xs)),
+                transform=ax.get_yaxis_transform(), ha='right', va='center', fontsize=7)
     return figure, ax, plotted
 
 
@@ -335,6 +361,8 @@ def render_figures(bundle_dir: Path, output_dir: Path | None = None, *, font: st
         f'{SCATTER_NAME}_width_mm': SCATTER_WIDTH_MM,
         f'{SCATTER_NAME}_excluded_prefixes': [r.prefix for r in bundle.prefixes
                                                if r.prefix not in plotted_names],
+        f'{SCATTER_NAME}_spearman': spearman([r.flow_count for r in plotted],
+                                             [float(r.ks_distance) for r in plotted]),
         'files': {key: {kind: {'name': p.name, 'sha256': sha256_file(p)} for kind, p in paths.items()}
                   for key, paths in written.items()}}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return written

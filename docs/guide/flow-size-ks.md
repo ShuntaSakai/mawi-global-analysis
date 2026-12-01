@@ -69,6 +69,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
   利用できる日本語フォントは `fc-list :lang=ja family` で確認できる。
 - PDFはフォントを埋め込む（`pdf.fonttype=42`）。
 - 散布図 `ks_vs_flow_count` は1 Prefix = 1点で、n と D はパネル見出しと同じ検証済みの値を使う。フローが無いPrefix（D が定義されない）は描かず、`figures.json` の `ks_vs_flow_count_excluded_prefixes` に記録する。D=0 の点は描く。点にPrefix名は付けない（対応はダッシュボードの表で確認する）。x軸は対数で、範囲はデータの最小・最大の1.6倍の余白。
+  図の上端（D>1の空き帯、点と重ならない）に Spearman 順位相関 ρ（同順位は平均順位）と点数を書く。記述統計としてのみ示し、p値は計算しない（選定されたPrefixは無作為標本ではないため）。点が3未満、または n か D が全て同じ値のときは「定義できない」と表示する。値は `figures.json` の `ks_vs_flow_count_spearman` にも記録する。
 - 作図前に `summary.json` のハッシュを照合し、全PrefixのKS値を度数から再計算して
   `prefix_stats.csv` と一致することを確認する。
 

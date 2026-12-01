@@ -4,7 +4,7 @@
 
 保存済みrunのCSVを集計し、検証済み集計を既存HTMLまたはexact-cacheから
 生成するHTMLへ追加する。
-`flows-v3`、現行run config、run/cache manifestの識別情報が一致する必要がある。
+`flows-v4`、現行run config、run/cache manifestの識別情報が一致する必要がある。
 対象は入力runの台帳に記録された選定native全件。
 `--expected-prefix-count` を指定すると、選定件数を追加で照合できる。
 

@@ -112,6 +112,19 @@ legacy C quickmerge/scheduling control failure (not reproduced in final run).
 Independent review found one input-tracking race; its reproducer failed before
 the fix and passed after expected source hashes were pinned before inspection.
 
+## Original-length byte counts (2026-12-01)
+
+- Flow schema `flows-v4`: `byte_count`/`frame_byte_count` and directional
+  bytes sum PCAP/PCAPNG original frame lengths; `ip_byte_count` sums declared
+  IP lengths, matching `mawi-protocol-analysis`. Previously both counted the
+  captured (payload-removed) bytes. Transport payload bytes stay captured.
+- The PCAPNG reader previously reported the block length as the original
+  length; it now reports the EPB/PB `pkt_len`.
+- Not yet regenerated on real data. Existing results built on `flows-v3` keep
+  valid packet/flow counts but captured-length byte totals. Byte-weighted
+  selections (Agurim prime and two-stage byte modes) can change, and the
+  canonical Agurim input rejects any flow above 2^32-1 bytes.
+
 ## Flow-size KS figures (2026-11-29)
 
 `mawi_global_analysis.flow_size_ks` aggregates exact per-native-prefix
