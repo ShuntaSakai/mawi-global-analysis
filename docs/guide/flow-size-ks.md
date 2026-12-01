@@ -35,6 +35,26 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
   --input results/202604081400/flow-size-ks-<baseline run名>
 ```
 
+### 別のrunの選定を使う（フロー数基準・Random /24）
+
+`--selection-run <run名>` を付けると、選定Prefixだけをそのrun（2段階Aguri、Random /24など）の
+`prefixes.csv`（`selected_for_analysis`）から読み、Overallと全フローは `--run` のrunから読む。
+3つの選び方で同じOverall・同じフロー定義を使えるので、Dを公平に比べられる。
+
+- 選定runは `run_manifest.json` の `status=success`、`dataset_id` 一致、`artifacts.prefixes` /
+  `artifacts.flow_prefix_membership` のpathとsha256の記録が必要。`prefixes.csv` は常にsha256を照合する。
+- 選定runのflowキャッシュは調べない（古いflowスキーマで選定したrunも使える）。
+- 所属は `--run` のフローから src OR dst で再計算し、Prefixごとのフロー数が選定runのnative辺の数と
+  一致しなければ停止する（両キャッシュのフロー集合が違うことを意味する）。flow_idの一致は
+  `summary.json` の `provenance.selection_run.membership_flow_ids_match` に記録するだけで、停止はしない。
+- 選定runの名前・manifestとledgerのsha256・選定方法は `provenance.selection_run` に記録する。
+
+```bash
+uv run python -m mawi_global_analysis.flow_size_ks aggregate \
+  --root . --dataset 202604081400 --run <基準run名> --selection-run <選定run名> \
+  --output results/202604081400/flow-size-ks-<選定run名>
+```
+
 - コマンドはリポジトリのルートで実行する（`--input` などの相対パスは現在のディレクトリから解釈される）。
 - `--skip-content-hash` は大きな入力CSVのSHA-256照合だけを省略する（行数・所属の照合は行う）。
 - 出力先が既にあれば上書きせず停止する。`render` は一時ディレクトリに全ファイルを作ってから

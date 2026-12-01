@@ -134,6 +134,9 @@ flow-count orders, a KS-versus-flow-count scatter (`ks_vs_flow_count.pdf/png`)
 plus a sort-switching offline HTML (`render`). Synthetic tests
 only (`tests/test_flow_size_ks.py`); the 202604081400 baseline run has not been
 processed with it here. See [the flow-size KS guide](../guide/flow-size-ks.md).
+`aggregate --selection-run <run>` takes the selected native prefixes from another
+run (two-stage Aguri, Random /24) while Overall and flows stay those of `--run`;
+per-prefix flow counts must match that run's native edges.
 
 ## Verification and evidence
 

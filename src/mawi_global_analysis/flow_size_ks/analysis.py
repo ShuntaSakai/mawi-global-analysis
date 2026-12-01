@@ -15,6 +15,12 @@ Semantics (see ``docs/guide/flow-size-ks.md``):
   saved native membership edges (count and order-independent flow_id
   fingerprint per prefix).
 * KS is the exact descriptive distance of :mod:`.metrics`; no p-value.
+
+With ``selection_run`` the selected native prefixes come instead from another
+run's hash-verified ``prefixes.csv`` (e.g. a two-stage Aguri or Random /24
+run), while Overall and every flow still come from the main run. Each
+recomputed population must have the same flow count as that run's native
+membership edges; whether the flow IDs also agree is recorded.
 """
 from __future__ import annotations
 
@@ -135,6 +141,87 @@ def _input_paths(root: Path, dataset_id: str, run_name: str) -> dict[str, Path]:
     return paths
 
 
+def _true(values: pd.Series) -> pd.Series:
+    return values.astype(str).str.strip().str.lower().isin(['true', '1'])
+
+
+def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int,
+                        verify_content_hashes: bool) -> tuple[list[str], dict[str, tuple[int, int]],
+                                                              dict[str, Any], dict[str, Path]]:
+    """Read only the selected native prefixes (and their native edges) of another run.
+
+    The run's flow cache is not inspected, so a selection made on an older flow
+    schema can be applied to the main run's flows. ``prefixes.csv`` is always
+    verified against its recorded SHA-256 (it is small).
+    """
+    if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
+        raise ValueError('selection run name must be a single non-empty name')
+    manifest_path = root / 'results' / dataset_id / run_name / 'run_manifest.json'
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise ValueError(f'selection run manifest unreadable: {manifest_path}: {error}') from error
+    if not isinstance(manifest, dict) or manifest.get('status') != 'success':
+        raise ValueError(f'selection run status must be success: {manifest_path}')
+    if manifest.get('dataset_id') != dataset_id:
+        raise ValueError(f'selection run dataset mismatch: {manifest.get("dataset_id")} != {dataset_id}')
+    artifacts = manifest.get('artifacts')
+    paths, recorded = {'selection_run_manifest': manifest_path}, {}
+    for key in ('prefixes', 'flow_prefix_membership'):
+        entry = artifacts.get(key) if isinstance(artifacts, dict) else None
+        if not (isinstance(entry, dict) and isinstance(entry.get('path'), str) and entry['path']
+                and isinstance(entry.get('sha256'), str)):
+            raise ValueError(f'selection run artifact {key} needs a recorded path and sha256')
+        path = Path(entry['path'])
+        paths[f'selection_{key}'] = path if path.is_absolute() else root / path
+        recorded[key] = entry['sha256']
+        if (key == 'prefixes' or verify_content_hashes) and sha256_file(paths[f'selection_{key}']) != entry['sha256']:
+            raise ValueError(f'selection run {key}: sha256 mismatch: {paths[f"selection_{key}"]}')
+
+    ledger = pd.read_csv(paths['selection_prefixes'], dtype=str, keep_default_na=False)
+    if not {'prefix', 'selected_for_analysis'}.issubset(ledger.columns):
+        raise ValueError('selection run prefixes.csv needs prefix and selected_for_analysis')
+    chosen = ledger.loc[_true(ledger.selected_for_analysis)]
+    if 'analysis_scope' in chosen.columns and not chosen.analysis_scope.eq('native').all():
+        raise ValueError('selection run: selected prefixes must have native scope')
+    selected = []
+    for value in chosen.prefix:
+        network = ipaddress.ip_network(value, strict=True)
+        if network.version != 4 or str(network) != value:
+            raise ValueError(f'selection run: invalid IPv4 native prefix: {value}')
+        if value in selected:
+            raise ValueError(f'selection run: duplicate selected prefix: {value}')
+        selected.append(value)
+    if not selected:
+        raise ValueError('selection run has no selected native prefix')
+
+    saved = {prefix: [0, 0] for prefix in selected}
+    native_rows = 0
+    for chunk in pd.read_csv(paths['selection_flow_prefix_membership'], dtype=str, keep_default_na=False,
+                             usecols=list(MEMBERSHIP_COLUMNS), chunksize=chunksize):
+        native = chunk.loc[chunk.analysis_scope.eq('native')]
+        unknown = set(native.analysis_prefix) - saved.keys()
+        if unknown:
+            raise ValueError(f'selection run: native edge for unselected prefix: {sorted(unknown)[0]}')
+        native_rows += len(native)
+        for prefix, rows in native.groupby('analysis_prefix', sort=False):
+            saved[prefix][0] += len(rows)
+            saved[prefix][1] = (saved[prefix][1] + _fingerprint(rows.flow_id)) % 2**64
+    provenance = {
+        'run_name': run_name,
+        'manifest': str(manifest_path.relative_to(root) if manifest_path.is_relative_to(root) else manifest_path),
+        'manifest_sha256': sha256_file(manifest_path),
+        'schema_version': manifest.get('schema_version'),
+        'selection': manifest.get('selection'),
+        'prefixes_sha256': recorded['prefixes'],
+        'flow_prefix_membership_sha256': recorded['flow_prefix_membership'],
+        'membership_content_hash_verified': bool(verify_content_hashes),
+        'native_membership_rows': native_rows,
+        'selected_prefixes': selected,
+    }
+    return selected, {k: (c, f) for k, (c, f) in saved.items()}, provenance, paths
+
+
 def _git_identity(repository: Path) -> dict[str, Any]:
     try:
         commit = subprocess.run(['git', '-C', str(repository), 'rev-parse', 'HEAD'],
@@ -178,7 +265,8 @@ def _membership_check(info: Inspection, selected: list[str], size: int,
 
 def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 500_000,
                 verify_content_hashes: bool = True,
-                progress: Callable[[str, int], None] | None = None) -> AnalysisResult:
+                progress: Callable[[str, int], None] | None = None,
+                selection_run: str | None = None) -> AnalysisResult:
     """Validate the saved run and return exact frequencies and KS per native prefix."""
     if type(chunksize) is not int or chunksize < 1:
         raise ValueError('chunksize must be a positive integer')
@@ -192,7 +280,14 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
     if {k: v.resolve() for k, v in tracked.items()} != {k: v.resolve() for k, v in consumed.items()} \
             or _file_state(consumed) != before:
         raise ValueError('an input artifact changed during inspection; rerun on a stable run')
-    selected = list(info.selected_prefixes)
+    selection = None
+    if selection_run is None:
+        selected = list(info.selected_prefixes)
+    else:
+        selected, selection_saved, selection, selection_paths = _selection_from_run(
+            root, dataset_id, selection_run, chunksize=chunksize,
+            verify_content_hashes=verify_content_hashes)
+        selection_before = _file_state(selection_paths)
     if not selected:
         raise ValueError('selected native prefix is empty; check the run ledger')
     networks = [ipaddress.ip_network(prefix) for prefix in selected]
@@ -231,12 +326,25 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
                 recomputed[prefix][0] += int(mask.sum())
                 recomputed[prefix][1] = (recomputed[prefix][1] + _fingerprint(ids4[mask])) % 2**64
 
-    saved = _membership_check(info, selected, chunksize, progress)
-    for prefix in selected:
-        if tuple(recomputed[prefix]) != saved[prefix]:
-            raise ValueError(
-                f'native membership disagrees with canonical src OR dst endpoints: {prefix}: '
-                f'recomputed={recomputed[prefix][0]} flows, saved={saved[prefix][0]} edges')
+    if selection is None:
+        saved = _membership_check(info, selected, chunksize, progress)
+        for prefix in selected:
+            if tuple(recomputed[prefix]) != saved[prefix]:
+                raise ValueError(
+                    f'native membership disagrees with canonical src OR dst endpoints: {prefix}: '
+                    f'recomputed={recomputed[prefix][0]} flows, saved={saved[prefix][0]} edges')
+    else:
+        for prefix in selected:
+            if recomputed[prefix][0] != selection_saved[prefix][0]:
+                raise ValueError(
+                    f'selection run membership disagrees with the main run flows: {prefix}: '
+                    f'main run={recomputed[prefix][0]} flows, selection run={selection_saved[prefix][0]} '
+                    'native edges (different flow populations; check both flow caches)')
+        selection['membership_flow_counts_match'] = True
+        selection['membership_flow_ids_match'] = all(
+            recomputed[p][1] == selection_saved[p][1] for p in selected)
+        if _file_state(selection_paths) != selection_before:
+            raise ValueError('a selection run artifact changed during analysis; rerun on a stable run')
     if _file_state(consumed) != before:
         raise ValueError('an input artifact changed during analysis; rerun on a stable run')
     if overall.flow_count == 0:
@@ -268,12 +376,19 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
                    'recorded_sha256': entry.get('sha256'),
                    'content_hash_verified': bool(verify_content_hashes and entry.get('sha256'))}
             for name, entry in info.entries.items()},
-        'selection': 'prefixes.csv selected_for_analysis (native CIDR, no /24 normalization)',
-        'membership_rule': 'IPv4 src_ip OR dst_ip in native prefix; recomputed and matched to saved native edges',
+        'selection': ('prefixes.csv selected_for_analysis (native CIDR, no /24 normalization)'
+                      if selection is None else
+                      f'selected native prefixes of run {selection_run} (prefixes.csv selected_for_analysis)'),
+        'membership_rule': ('IPv4 src_ip OR dst_ip in native prefix; recomputed and matched to saved native edges'
+                            if selection is None else
+                            "IPv4 src_ip OR dst_ip in native prefix over the main run's flows; per-prefix "
+                            "flow counts matched to the selection run's native edges"),
         'overall_definition': 'all canonical IPv4 TCP/UDP flows of the run',
         'flow_size': 'canonical packet_count',
         'ks': 'exact descriptive sup |F_overall - F_prefix| over the union support; x_star = smallest arg max; no p-value',
     }
+    if selection is not None:
+        provenance['selection_run'] = selection
     audit = {'flow_rows': info.entries['flows']['row_count'], 'ipv4_flows': overall.flow_count,
              'ipv6_flows_excluded': ipv6_flows, 'selected_prefix_count': len(selected),
              'membership_rows': info.entries['flow_prefix_membership']['row_count']}

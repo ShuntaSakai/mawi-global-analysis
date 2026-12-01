@@ -20,6 +20,9 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--run', required=True)
     aggregate.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     aggregate.add_argument('--chunksize', type=int, default=500_000)
+    aggregate.add_argument('--selection-run', default=None,
+                           help='take the selected native prefixes from this run (e.g. two-stage or Random); '
+                                'Overall and flows still come from --run')
     aggregate.add_argument('--skip-content-hash', action='store_true',
                            help='skip sha256 of large input CSVs (row counts and membership are still checked)')
     render = commands.add_parser('render', help='render PDF/PNG for every sort key and the dashboard')
@@ -33,7 +36,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'aggregate':
             from .analysis import analyze_run, export_results
             result = analyze_run(args.root, args.dataset, args.run, chunksize=args.chunksize,
-                                 verify_content_hashes=not args.skip_content_hash, progress=_progress)
+                                 verify_content_hashes=not args.skip_content_hash, progress=_progress,
+                                 selection_run=args.selection_run)
             path = export_results(result, args.output)
             print(f'wrote {path} ({len(result.prefixes)} prefixes, Overall {result.overall.flow_count:,} flows)')
         else:

@@ -350,6 +350,112 @@ def test_cli_aggregate(saved, tmp_path):
     assert main(args) == 1
 
 
+# ---------------------------------------------------------------- selection from another run
+
+RANDOM_24 = '203.0.113.0/24'
+
+
+def _selection_run(saved, name='random-fixture', prefixes=(RANDOM_24, P25), *,
+                   schema='random-prefix-selection-run-v1', status='success', dataset='fixture',
+                   edge_counts=None):
+    """Write a two-stage/Random-like run: only prefixes.csv and native membership are recorded."""
+    root = saved[0]
+    run = root / 'results' / 'fixture' / name
+    run.mkdir(parents=True)
+    flows = saved[2]['flows'][1]
+    ledger = pd.DataFrame({'prefix': list(prefixes) + ['10.0.0.0/24'],
+                           'selected_for_analysis': [True] * len(prefixes) + [False],
+                           'analysis_scope': ['native'] * (len(prefixes) + 1)})
+    edges = []
+    for prefix in prefixes:
+        net = ipaddress_network(prefix)
+        rows = [r for r in flows.itertuples() if r.ip_version == 4
+                and (ipaddress_address(r.src_ip) in net or ipaddress_address(r.dst_ip) in net)]
+        if edge_counts and prefix in edge_counts:
+            rows = rows[:edge_counts[prefix]]
+        edges += [(r.flow_id, 'native', prefix, True, False) for r in rows]
+        edges += [(r.flow_id, 'normalized_24', prefix, True, False) for r in rows]  # ignored
+    membership = pd.DataFrame(edges, columns=['flow_id', 'analysis_scope', 'analysis_prefix',
+                                              'src_match', 'dst_match'])
+    artifacts = {}
+    for key, frame in (('prefixes', ledger), ('flow_prefix_membership', membership)):
+        path = run / f'{key}.csv'
+        frame.to_csv(path, index=False)
+        artifacts[key] = {'path': str(path), 'row_count': len(frame), 'sha256': sha256_file(path)}
+    manifest = dict(schema_version=schema, status=status, dataset_id=dataset, artifacts=artifacts,
+                    selection={'method': 'synthetic', 'count': len(prefixes)})
+    (run / 'run_manifest.json').write_text(json.dumps(manifest))
+    return run
+
+
+def ipaddress_network(value):
+    import ipaddress
+    return ipaddress.ip_network(value)
+
+
+def ipaddress_address(value):
+    import ipaddress
+    return ipaddress.ip_address(value)
+
+
+def test_selection_run_supplies_prefixes_and_main_run_supplies_overall(saved):
+    _selection_run(saved)
+    result = _analyze(saved, selection_run='random-fixture')
+    baseline = _analyze(saved)
+    assert result.overall == baseline.overall  # Overall is always the main run's
+    by_prefix = {item.prefix: item for item in result.prefixes}
+    assert list(by_prefix) == [RANDOM_24, P25]  # selection-run order, not the main run's set
+    # 203.0.113.0/24 holds f0 (dst), f1 (src) and f4 (both): sizes 1, 2, 100.
+    assert by_prefix[RANDOM_24].population.frequencies == {1: 1, 2: 1, 100: 1}
+    assert by_prefix[P25].population.frequencies == {10: 1, 4: 1}
+    assert by_prefix[P25].ks.distance == Fraction(2, 5)
+    selection = result.provenance['selection_run']
+    assert selection['run_name'] == 'random-fixture'
+    assert selection['schema_version'] == 'random-prefix-selection-run-v1'
+    assert selection['selected_prefixes'] == [RANDOM_24, P25]
+    assert selection['membership_flow_counts_match'] is True
+    assert result.audit['selected_prefix_count'] == 2
+
+
+def test_selection_run_prefix_ledger_hash_is_verified(saved):
+    run = _selection_run(saved)
+    with (run / 'prefixes.csv').open('a') as stream:
+        stream.write('192.0.2.0/24,True,native\n')
+    with pytest.raises(ValueError, match='selection run prefixes: sha256 mismatch'):
+        _analyze(saved, selection_run='random-fixture')
+
+
+def test_selection_run_membership_counts_must_match(saved):
+    _selection_run(saved, edge_counts={RANDOM_24: 2})
+    with pytest.raises(ValueError, match='selection run membership disagrees.*203.0.113.0/24'):
+        _analyze(saved, selection_run='random-fixture')
+
+
+@pytest.mark.parametrize('kwargs,message', [
+    ({'status': 'running'}, 'selection run status must be success'),
+    ({'dataset': 'other'}, 'selection run dataset mismatch'),
+    ({'prefixes': ()}, 'selection run has no selected native prefix'),
+    ({'prefixes': (P25, P25)}, 'duplicate selected prefix'),
+])
+def test_selection_run_is_validated(saved, kwargs, message):
+    _selection_run(saved, **kwargs)
+    with pytest.raises(ValueError, match=message):
+        _analyze(saved, selection_run='random-fixture')
+
+
+def test_cli_aggregate_with_selection_run(saved, tmp_path):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    _selection_run(saved, name='canonical-2stage-flow-fixture', schema='aguri-two-stage-run-v1')
+    args = ['aggregate', '--root', str(saved[0]), '--dataset', 'fixture', '--run', 'baseline',
+            '--selection-run', 'canonical-2stage-flow-fixture',
+            '--output', str(tmp_path / 'cli-selection'), '--chunksize', '1']
+    assert main(args) == 0
+    summary = json.loads((tmp_path / 'cli-selection' / 'summary.json').read_text())
+    assert summary['provenance']['selection_run']['run_name'] == 'canonical-2stage-flow-fixture'
+    stats = pd.read_csv(tmp_path / 'cli-selection' / 'prefix_stats.csv')
+    assert list(stats.prefix) == [RANDOM_24, P25]
+
+
 def test_selected_native_24_uses_native_rows_only(saved):
     cfg = load_config(ROOT / 'configs/baseline.yaml')
     ledger = build_corrected_prefix_ledger(pd.DataFrame({
