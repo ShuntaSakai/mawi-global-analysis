@@ -30,7 +30,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.ticker import FixedLocator, LogFormatterSciNotation, LogLocator, NullFormatter  # noqa: E402
+from matplotlib.ticker import (FixedLocator, FuncFormatter, LogFormatterSciNotation, LogLocator,  # noqa: E402
+                               NullFormatter)
 import pandas as pd  # noqa: E402
 
 from mawi_global_analysis.hashing import sha256_file  # noqa: E402
@@ -270,6 +271,39 @@ def build_figure(bundle: Bundle, key: str, font: str):
     return figure, ordered, axes[:len(ordered)]
 
 
+# Below this ratio between the ends of a log axis, at most two decades are visible,
+# so 2x and 5x ticks are labelled as well (otherwise a single "10^6" may be the only label).
+NARROW_LOG_RANGE = 100
+
+
+def _scientific(value: float, _position=None) -> str:
+    exponent = math.floor(math.log10(value) + 1e-9)
+    mantissa = round(value / 10 ** exponent)
+    if mantissa == 1:
+        return rf'$\mathdefault{{10^{{{exponent}}}}}$'
+    return rf'$\mathdefault{{{mantissa}\times10^{{{exponent}}}}}$'
+
+
+def apply_log_ticks(ax, low: float, high: float) -> None:
+    """Log x ticks: labelled decades; over a narrow range also labelled 2x and 5x ticks.
+
+    Minor ticks (unlabelled) mark every 2..9 multiple. The labels are exact values
+    written as ``m x 10^k``.
+    """
+    if not 0 < low < high:
+        raise ValueError(f'invalid log axis range: {low}, {high}')
+    ax.xaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10), numticks=100))
+    ax.xaxis.set_minor_formatter(NullFormatter())
+    if high / low >= NARROW_LOG_RANGE:
+        ax.xaxis.set_major_locator(LogLocator(base=10, numticks=100))
+        ax.xaxis.set_major_formatter(LogFormatterSciNotation(base=10))
+        return
+    ticks = [m * 10.0 ** k for k in range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1)
+             for m in (1, 2, 5) if low <= m * 10.0 ** k <= high]
+    ax.xaxis.set_major_locator(FixedLocator(ticks))
+    ax.xaxis.set_major_formatter(FuncFormatter(_scientific))
+
+
 def spearman(xs: list[float], ys: list[float]) -> float | None:
     """Spearman rank correlation (average ranks for ties); ``None`` when undefined.
 
@@ -312,10 +346,7 @@ def build_ks_flow_scatter(bundle: Bundle, font: str):
         ax.set_xlim(min(xs) / 1.6, max(xs) * 1.6)
         # D <= 1, so the band above 1.04 is always empty and holds the correlation label.
         ax.set_ylim(-0.04, SCATTER_Y_TOP)
-        ax.xaxis.set_major_locator(LogLocator(base=10, numticks=100))
-        ax.xaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10), numticks=100))
-        ax.xaxis.set_major_formatter(LogFormatterSciNotation(base=10))
-        ax.xaxis.set_minor_formatter(NullFormatter())
+        apply_log_ticks(ax, *ax.get_xlim())
         ax.yaxis.set_major_locator(FixedLocator([0, 0.2, 0.4, 0.6, 0.8, 1.0]))
         ax.grid(which='major', color='0.88', lw=0.4)
         ax.set_axisbelow(True)

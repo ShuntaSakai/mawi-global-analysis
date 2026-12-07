@@ -1,4 +1,5 @@
-"""Command line: ``aggregate`` (exact bundle) and ``render`` (figures + dashboard)."""
+"""Command line: ``aggregate`` (exact bundle), ``render`` (figures + dashboard) and
+``overlay`` (KS vs flow count of several selections, staged)."""
 from __future__ import annotations
 
 import argparse
@@ -31,6 +32,17 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument('--font', default=None, help='matplotlib font family name')
     render.add_argument('--font-file', type=str, default=None, help='font file to register (e.g. HaranoAjiGothic-Regular.otf)')
     render.add_argument('--dpi', type=int, default=300)
+    overlay = commands.add_parser(
+        'overlay', help='KS value vs flow count of several selections on common axes, one figure per stage')
+    overlay.add_argument('--series', action='append', required=True, metavar='LABEL=DIR',
+                         help='label and aggregate directory of one selection; repeat in stage order '
+                              '(stage k draws the first k)')
+    overlay.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
+    overlay.add_argument('--single-packet-line', action='store_true',
+                         help='draw D = 1 - F_Overall(1), the D of a prefix whose flows all have one packet')
+    overlay.add_argument('--font', default=None, help='matplotlib font family name')
+    overlay.add_argument('--font-file', type=str, default=None, help='font file to register')
+    overlay.add_argument('--dpi', type=int, default=300)
     args = parser.parse_args(argv)
     try:
         if args.command == 'aggregate':
@@ -40,6 +52,12 @@ def main(argv: list[str] | None = None) -> int:
                                  selection_run=args.selection_run)
             path = export_results(result, args.output)
             print(f'wrote {path} ({len(result.prefixes)} prefixes, Overall {result.overall.flow_count:,} flows)')
+        elif args.command == 'overlay':
+            from .overlay import parse_series, render_overlay
+            path = render_overlay([parse_series(text) for text in args.series], args.output,
+                                  font=args.font, font_file=args.font_file, dpi=args.dpi,
+                                  single_packet_line=args.single_packet_line)
+            print(f'wrote {len(args.series)} stages to {path}')
         else:
             from .dashboard import render_all
             figures = render_all(args.input, args.figures, font=args.font,

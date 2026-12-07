@@ -545,3 +545,166 @@ def test_render_reports_missing_bundle_relative_to_cwd(bundle, monkeypatch, caps
     error = capsys.readouterr().err
     assert 'summary.json' in error and str(bundle) in error
     assert sorted(p.name for p in bundle.iterdir()) == ['frequencies.csv', 'prefix_stats.csv', 'summary.json']
+
+
+# ---------------------------------------------------------------- staged overlay
+
+OVERLAY_OVERALL = {1: 600, 2: 200, 5: 150, 40: 50}
+
+
+def _overlay_bundles(tmp_path):
+    tables = {
+        'volume': {'10.0.0.1/32': {40: 2}, '10.0.0.2/32': {5: 3, 40: 4}, '10.0.1.0/24': {1: 120, 2: 40, 5: 30}},
+        'flows': {'10.1.0.0/24': {1: 300}, '10.1.1.0/24': {1: 250, 2: 10}, '10.0.1.0/24': {1: 120, 2: 40, 5: 30}},
+        'random': {'10.2.0.0/24': {1: 1}, '10.2.1.0/24': {1: 1}, '10.2.2.0/24': {2: 1}},
+    }
+    bundles = {}
+    for name, table in tables.items():
+        (tmp_path / name).mkdir()
+        bundles[name] = _synthetic_bundle(tmp_path / name, table, OVERLAY_OVERALL)
+    return bundles
+
+
+def test_overlay_stages_share_axes_and_add_one_selection_each(tmp_path, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.overlay import build_overlay, common_xlim, load_series
+    paths = _overlay_bundles(tmp_path)
+    series = load_series([('通信量基準', paths['volume']), ('フロー数基準', paths['flows']),
+                          ('ランダム/24', paths['random'])])
+    xlim = common_xlim(series)
+    assert xlim == pytest.approx((1 / 1.6, 300 * 1.6))  # over every selection, not the drawn ones
+    positions = []
+    for stage in (1, 2, 3):
+        figure, ax, legend = build_overlay(series, stage, font, xlim=xlim)
+        try:
+            figure.canvas.draw()
+            positions.append(tuple(ax.get_position().bounds))
+            assert ax.get_xlim() == pytest.approx(xlim)
+            assert len(ax.collections) == stage
+            for item, collection in zip(series, ax.collections):
+                points = collection.get_offsets()
+                assert [tuple(p) for p in points] == pytest.approx(item.points)
+            texts = legend.get_texts()
+            assert len(texts) == 3  # every selection keeps its legend row
+            assert [t.get_alpha() in (None, 1.0) for t in texts] == [i < stage for i in range(3)]
+        finally:
+            plt.close(figure)
+    assert positions[0] == pytest.approx(positions[1]) and positions[1] == pytest.approx(positions[2])
+
+
+def test_overlay_values_are_exact_and_labels_report_spearman(tmp_path, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.overlay import build_overlay, common_xlim, load_series
+    paths = _overlay_bundles(tmp_path)
+    series = load_series([('A', paths['volume']), ('B', paths['flows'])])
+    for item in series:
+        for record, (x, y) in zip(item.plotted, item.points):
+            exact = metrics.ks_exact(OVERLAY_OVERALL, record.frequencies)
+            assert x == record.flow_count and y == pytest.approx(float(exact.distance), abs=1e-15)
+    figure, _, legend = build_overlay(series, 2, font, xlim=common_xlim(series))
+    try:
+        for item, text in zip(series, legend.get_texts()):
+            expected = _spearman_by_definition([x for x, _ in item.points], [y for _, y in item.points])
+            assert f'{expected:.2f}'.replace('-', '−') in text.get_text()
+            assert f'{len(item.plotted)}件' in text.get_text()
+    finally:
+        plt.close(figure)
+
+
+def test_overlay_marks_coincident_points_and_single_packet_line(tmp_path, font):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.overlay import (build_overlay, coincident_points, common_xlim,
+                                                           load_series, single_packet_distance)
+    paths = _overlay_bundles(tmp_path)
+    series = load_series([('R', paths['random'])])
+    reference = single_packet_distance(OVERLAY_OVERALL)
+    assert reference == Fraction(400, 1000)
+    # two /24s with one 1-packet flow each: same n and exactly the same D
+    assert coincident_points(series[0]) == {(1, float(reference)): 2}
+    figure, ax, legend = build_overlay(series, 1, font, xlim=common_xlim(series), reference=reference)
+    try:
+        assert ax.texts == []  # multiplicity is recorded in overlay.json, not drawn
+        (line,) = [l for l in ax.get_lines() if l.get_ydata()[0] == pytest.approx(float(reference))]
+        assert '0.400' in legend.get_texts()[-1].get_text()
+    finally:
+        plt.close(figure)
+
+
+def test_overlay_rejects_incomparable_or_bad_input(tmp_path):
+    from mawi_global_analysis.flow_size_ks.overlay import load_series, parse_series
+    paths = _overlay_bundles(tmp_path)
+    (tmp_path / 'other').mkdir()
+    other = _synthetic_bundle(tmp_path / 'other', {'10.3.0.0/24': {1: 5}}, {1: 500, 2: 300, 5: 150, 40: 50})
+    with pytest.raises(ValueError, match='overall'):
+        load_series([('A', paths['volume']), ('B', other)])
+    with pytest.raises(ValueError, match='unique'):
+        load_series([('A', paths['volume']), ('A', paths['flows'])])
+    with pytest.raises(ValueError, match='more than once'):
+        load_series([('A', paths['volume']), ('B', paths['volume'])])
+    with pytest.raises(FileNotFoundError, match='summary.json'):
+        load_series([('A', tmp_path / 'missing')])
+    with pytest.raises(ValueError, match='at most'):
+        load_series([(str(i), paths['volume']) for i in range(5)])
+    assert parse_series('ランダム/24=results/x') == ('ランダム/24', Path('results/x'))
+    for bad in ('results/x', '=results/x', 'A='):
+        with pytest.raises(ValueError, match='--series'):
+            parse_series(bad)
+
+
+def test_overlay_cli_writes_stages_atomically(tmp_path, font):
+    from mawi_global_analysis.flow_size_ks.cli import main
+    paths = _overlay_bundles(tmp_path)
+    output = tmp_path / 'overlay'
+    args = ['overlay', '--series', f'通信量基準={paths["volume"]}', '--series', f'フロー数基準={paths["flows"]}',
+            '--series', f'ランダム/24={paths["random"]}', '--output', str(output), '--font', font,
+            '--single-packet-line', '--dpi', '72']
+    assert main(args) == 0
+    names = sorted(p.name for p in output.iterdir())
+    assert names == sorted(['overlay.json'] + [f'ks_vs_flow_count_overlay_stage{k}.{e}'
+                                               for k in (1, 2, 3) for e in ('pdf', 'png')])
+    record = json.loads((output / 'overlay.json').read_text())
+    assert [s['label'] for s in record['series']] == ['通信量基準', 'フロー数基準', 'ランダム/24']
+    assert [s['series'] for s in record['stages']] == [['通信量基準'], ['通信量基準', 'フロー数基準'],
+                                                       ['通信量基準', 'フロー数基準', 'ランダム/24']]
+    for stage in record['stages']:
+        for entry in stage['files'].values():
+            assert sha256_file(output / entry['name']) == entry['sha256']
+    assert record['single_packet_line']['numerator'] == 2 and record['single_packet_line']['denominator'] == 5
+    for item, path in zip(record['series'], (paths['volume'], paths['flows'], paths['random'])):
+        assert item['bundle_summary_sha256'] == sha256_file(path / 'summary.json')
+    assert main(args) == 1  # never overwrites
+    leftovers = [p.name for p in tmp_path.iterdir() if p.name.startswith('.flow-size-ks-overlay-')]
+    assert leftovers == []
+
+
+def test_overlay_failure_leaves_nothing(tmp_path, font, monkeypatch):
+    from mawi_global_analysis.flow_size_ks import overlay
+    paths = _overlay_bundles(tmp_path)
+    monkeypatch.setattr(overlay, '_save', lambda *a, **k: (_ for _ in ()).throw(ValueError('boom')))
+    with pytest.raises(ValueError, match='boom'):
+        overlay.render_overlay([('A', paths['volume'])], tmp_path / 'out', font=font)
+    assert not (tmp_path / 'out').exists()
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith('.flow-size-ks-overlay-')]
+
+
+@pytest.mark.parametrize('low, high, expected', [
+    (2.2e5, 4.0e6, [5e5, 1e6, 2e6]),            # narrow: 2x and 5x ticks are labelled too
+    (0.6, 4.0e6, [1, 10, 100, 1e3, 1e4, 1e5, 1e6]),  # wide: decades only
+])
+def test_log_ticks_label_a_narrow_range(low, high, expected):
+    import matplotlib.pyplot as plt
+    from mawi_global_analysis.flow_size_ks.figure import apply_log_ticks
+    figure, ax = plt.subplots()
+    try:
+        ax.set_xscale('log')
+        ax.set_xlim(low, high)
+        apply_log_ticks(ax, low, high)
+        ticks = [t for t in ax.xaxis.get_majorticklocs() if low <= t <= high]
+        assert ticks == pytest.approx(expected)
+        labels = [ax.xaxis.get_major_formatter()(t, i) for i, t in enumerate(ticks)]
+        assert all(label for label in labels)
+        if high / low < 100:
+            assert labels == [r'$\mathdefault{5\times10^{5}}$', r'$\mathdefault{10^{6}}$',
+                              r'$\mathdefault{2\times10^{6}}$']
+    finally:
+        plt.close(figure)

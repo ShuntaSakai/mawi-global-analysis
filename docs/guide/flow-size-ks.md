@@ -93,6 +93,47 @@ uv run python -m mawi_global_analysis.flow_size_ks aggregate \
 - 作図前に `summary.json` のハッシュを照合し、全PrefixのKS値を度数から再計算して
   `prefix_stats.csv` と一致することを確認する。
 
+## 選定方式の重ね描き（段階表示）
+
+通信量基準・フロー数基準・Random /24 など、選び方の違う集計結果を **同じ軸** の
+KS値–フロー数散布図に重ねる。`--series` を重ねたい順に並べると、段階 k の図には
+最初の k 個の選び方を描く（スライドで1つずつ足していく用途）。
+
+```bash
+uv run python -m mawi_global_analysis.flow_size_ks overlay \
+  --series 通信量基準=results/202604081400/flow-size-ks-agurim-ipv4-tcp-udp-v4 \
+  --series フロー数基準=results/202604081400/flow-size-ks-canonical-2stage-flow-t1-h0-v4 \
+  --series ランダム/24=results/202604081400/flow-size-ks-random24-s20260408-v4 \
+  --output results/202604081400/flow-size-ks-overlay-v4 \
+  --font-file "$(kpsewhich HaranoAjiGothic-Regular.otf)"
+```
+
+- 各集計結果は `render` と同じく、ハッシュ照合と全KS値の厳密な再計算をしてから描く。
+- 重ねる集計結果は `dataset_id`・`run_name`（フローを読んだrun）・Overallの集計値と度数が
+  すべて一致しなければ停止する（Overallが違うとDを比べられないため）。`--selection-run` で
+  同じ `--run` から集計した結果どうしなら一致する。
+- 段階の図はどれも同じ大きさ・同じ軸範囲になる。x軸の範囲は全ての選び方の n の最小・最大
+  （1.6倍の余白）から1回だけ決める。凡例には全ての選び方の行を最初から確保し、まだ描かない
+  選び方の行は透明にする。スライドで切り替えても点や軸が動かない。
+- 色と形は選び方の順に固定（青・丸、橙・三角、緑・四角、赤紫・菱形。最大4つ）。点は白抜きで、
+  別の選び方の点が同じ位置に重なっても両方見える。
+- 凡例の各行に件数と、その選び方の中での Spearman ρ を書く（記述統計、p値なし）。選び方をまたいだ
+  ρ は計算しない。
+- 同じ選び方の中で n と D が厳密に一致する点（例：Random /24 の「1フロー・1パケット」の/24）は
+  1点に重なる。図には件数を書かず、`overlay.json` の `coincident_points` に記録する。
+- `--single-packet-line` を付けると、全フローが1パケットのPrefixがとるD（= 1 − F_Overall(1)）を
+  破線で描き、凡例に値を書く。x* = 1 で Prefix 側の F(1) = 1 のときの D で、Overallの度数だけから
+  厳密に決まる。
+- 出力先が既にあれば停止する。一時ディレクトリに全部作ってから一括で移す。
+
+| ファイル | 内容 |
+| --- | --- |
+| `ks_vs_flow_count_overlay_stage<k>.pdf` / `.png` | 段階 k（最初の k 個の選び方）。幅105 mm。PDFとPNGは同じFigureから保存 |
+| `overlay.json` | 各選び方のラベル・集計結果のパスと `summary.json` のsha256・選定run名・件数・ρ・重なった点、x軸範囲、破線の値（分数）、段階ごとのファイルとsha256 |
+
+対数軸の目盛りは、範囲が2桁未満（右端/左端 < 100）のときは 2×10^k と 5×10^k にもラベルを付ける
+（`render` の散布図も同じ。範囲が狭いと 10^6 しか表示されなかったため）。
+
 ## 証拠の範囲
 
 テストは合成fixtureのみで行っている。実データ（202604081400）での実行と結果の確認は
