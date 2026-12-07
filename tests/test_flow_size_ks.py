@@ -245,97 +245,18 @@ def test_panels_follow_sort_key_and_draw_exact_ecdf(bundle, font, key, expected)
         plt.close(figure)
 
 
-def test_ks_vs_flow_count_scatter_plots_exact_values(bundle, font):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.figure import build_ks_flow_scatter, load_bundle
-    data = load_bundle(bundle)
-    figure, ax, plotted = build_ks_flow_scatter(data, font)
-    try:
-        # Prefixes without flows (192.0.2.64/26, EMPTY) have no KS value and are not plotted.
-        assert [r.prefix for r in plotted] == [P26, P25]  # flow order, ties by address
-        points = ax.collections[0].get_offsets()
-        assert len(ax.collections) == 1 and len(points) == len(plotted)
-        for (x, y), record in zip(points, plotted):
-            assert x == record.flow_count
-            assert y == pytest.approx(float(record.ks_distance), abs=1e-12)
-        assert ax.get_xscale() == 'log'
-        low, high = ax.get_xlim()
-        assert low < min(points[:, 0]) and high > max(points[:, 0])
-        assert ax.get_ylim()[0] < 0 and ax.get_ylim()[1] > 1  # D in [0, 1] is never clipped
-    finally:
-        plt.close(figure)
-
-
-def test_ks_vs_flow_count_scatter_keeps_zero_distance(tmp_path, font):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.figure import build_ks_flow_scatter, load_bundle
-    overall = {1: 60, 2: 20, 5: 15, 40: 5}
-    tables = {'10.0.0.1/32': {5: 3}, '10.0.1.0/24': {1: 12, 2: 4, 5: 3, 40: 1}}  # second: D = 0
-    data = load_bundle(_synthetic_bundle(tmp_path, tables, overall))
-    figure, ax, plotted = build_ks_flow_scatter(data, font)
-    try:
-        values = {r.prefix: tuple(p) for r, p in zip(plotted, ax.collections[0].get_offsets())}
-        assert values['10.0.1.0/24'] == (20, 0)
-        assert values['10.0.0.1/32'][0] == 3
-    finally:
-        plt.close(figure)
-
-
-def _spearman_by_definition(xs, ys):
-    def ranks(values):  # average rank (1-based) for ties
-        return [sum(1 for w in values if w < v) + (sum(1 for w in values if w == v) + 1) / 2 for v in values]
-    rx, ry = ranks(xs), ranks(ys)
-    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
-    cov = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
-    return cov / (sum((a - mx) ** 2 for a in rx) * sum((b - my) ** 2 for b in ry)) ** 0.5
-
-
-def test_spearman_matches_definition_and_handles_degenerate_input():
-    from mawi_global_analysis.flow_size_ks.figure import spearman
-    rng = np.random.default_rng(7)
-    for _ in range(200):
-        size = int(rng.integers(3, 15))
-        xs = [int(v) for v in rng.integers(1, 6, size)]  # many ties
-        ys = [float(v) for v in rng.choice([0, 0.25, 0.5, 1.0], size)]
-        if len(set(xs)) < 2 or len(set(ys)) < 2:
-            assert spearman(xs, ys) is None
-        else:
-            assert spearman(xs, ys) == pytest.approx(_spearman_by_definition(xs, ys), abs=1e-12)
-    assert spearman([1, 2, 3], [0.9, 0.5, 0.1]) == pytest.approx(-1)
-    assert spearman([1, 2], [0.1, 0.2]) is None  # fewer than 3 points
-
-
-def test_scatter_shows_spearman_in_figure(tmp_path, font):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.figure import build_ks_flow_scatter, load_bundle
-    overall = {1: 600, 2: 200, 5: 150, 40: 50}
-    tables = {'10.0.0.1/32': {40: 2}, '10.0.0.2/32': {5: 3, 40: 4}, '10.0.0.3/32': {1: 20, 5: 10, 40: 5},
-              '10.0.1.0/24': {1: 120, 2: 40, 5: 30, 40: 10}}
-    data = load_bundle(_synthetic_bundle(tmp_path, tables, overall))
-    figure, ax, plotted = build_ks_flow_scatter(data, font)
-    try:
-        expected = _spearman_by_definition([r.flow_count for r in plotted],
-                                           [float(r.ks_distance) for r in plotted])
-        (label,) = [c for c in ax.texts if 'Spearman' in c.get_text()]
-        assert f'{expected:.2f}'.replace('-', '−') in label.get_text() and f'{len(plotted)}件' in label.get_text()
-        assert label.get_position()[1] > 1.04  # in the empty band above every possible D
-    finally:
-        plt.close(figure)
-
-
 def test_render_and_dashboard_through_cli(bundle, font, tmp_path):
     from mawi_global_analysis.flow_size_ks.cli import main
     assert main(['render', '--input', str(bundle), '--font', font]) == 0
     figures = bundle / 'figures'
     names = sorted(p.name for p in figures.iterdir())
-    assert names == sorted(['dashboard.html', 'figures.json', 'ks_vs_flow_count.pdf', 'ks_vs_flow_count.png'] +
+    assert names == sorted(['dashboard.html', 'figures.json'] +
                            [f'flow_size_ks_{k}.{e}' for k in ('ks', 'packets', 'bytes', 'flows') for e in ('pdf', 'png')])
     record = json.loads((figures / 'figures.json').read_text())
-    for kind in ('pdf', 'png'):
-        entry = record['files']['ks_vs_flow_count'][kind]
-        assert sha256_file(figures / entry['name']) == entry['sha256']
-    assert record['ks_vs_flow_count_excluded_prefixes'] == ['192.0.2.64/26', EMPTY]
-    assert record['ks_vs_flow_count_spearman'] is None  # two prefixes with equal n: undefined
+    assert set(record['files']) == {'ks', 'packets', 'bytes', 'flows'}
+    for files in record['files'].values():
+        for entry in files.values():
+            assert sha256_file(figures / entry['name']) == entry['sha256']
     html = (figures / 'dashboard.html').read_text()
     assert html.count('<section data-key=') == 4 and 'KS値順' in html and P25 in html
     assert main(['render', '--input', str(bundle), '--font', font]) == 1  # never overwrites
@@ -547,167 +468,19 @@ def test_render_reports_missing_bundle_relative_to_cwd(bundle, monkeypatch, caps
     assert sorted(p.name for p in bundle.iterdir()) == ['frequencies.csv', 'prefix_stats.csv', 'summary.json']
 
 
-# ---------------------------------------------------------------- staged overlay
-
-OVERLAY_OVERALL = {1: 600, 2: 200, 5: 150, 40: 50}
+# ---------------------------------------------------------------- single-packet reference
 
 
-def _overlay_bundles(tmp_path):
-    tables = {
-        'volume': {'10.0.0.1/32': {40: 2}, '10.0.0.2/32': {5: 3, 40: 4}, '10.0.1.0/24': {1: 120, 2: 40, 5: 30}},
-        'flows': {'10.1.0.0/24': {1: 300}, '10.1.1.0/24': {1: 250, 2: 10}, '10.0.1.0/24': {1: 120, 2: 40, 5: 30}},
-        'random': {'10.2.0.0/24': {1: 1}, '10.2.1.0/24': {1: 1}, '10.2.2.0/24': {2: 1}},
-    }
-    bundles = {}
-    for name, table in tables.items():
-        (tmp_path / name).mkdir()
-        bundles[name] = _synthetic_bundle(tmp_path / name, table, OVERLAY_OVERALL)
-    return bundles
-
-
-def test_overlay_stages_share_axes_and_add_one_selection_each(tmp_path, font):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.overlay import build_overlay, common_xlim, load_series
-    paths = _overlay_bundles(tmp_path)
-    series = load_series([('通信量基準', paths['volume']), ('フロー数基準', paths['flows']),
-                          ('ランダム/24', paths['random'])])
-    xlim = common_xlim(series)
-    assert xlim == pytest.approx((1 / 1.6, 300 * 1.6))  # over every selection, not the drawn ones
-    positions = []
-    for stage in (1, 2, 3):
-        figure, ax, legend = build_overlay(series, stage, font, xlim=xlim)
-        try:
-            figure.canvas.draw()
-            positions.append(tuple(ax.get_position().bounds))
-            assert ax.get_xlim() == pytest.approx(xlim)
-            assert len(ax.collections) == stage
-            for item, collection in zip(series, ax.collections):
-                points = collection.get_offsets()
-                assert [tuple(p) for p in points] == pytest.approx(item.points)
-            texts = legend.get_texts()
-            assert len(texts) == 3  # every selection keeps its legend row
-            assert [t.get_alpha() in (None, 1.0) for t in texts] == [i < stage for i in range(3)]
-        finally:
-            plt.close(figure)
-    assert positions[0] == pytest.approx(positions[1]) and positions[1] == pytest.approx(positions[2])
-
-
-def test_overlay_values_are_exact_and_labels_report_spearman(tmp_path, font):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.overlay import build_overlay, common_xlim, load_series
-    paths = _overlay_bundles(tmp_path)
-    series = load_series([('A', paths['volume']), ('B', paths['flows'])])
-    for item in series:
-        for record, (x, y) in zip(item.plotted, item.points):
-            exact = metrics.ks_exact(OVERLAY_OVERALL, record.frequencies)
-            assert x == record.flow_count and y == pytest.approx(float(exact.distance), abs=1e-15)
-    figure, _, legend = build_overlay(series, 2, font, xlim=common_xlim(series))
-    try:
-        for item, text in zip(series, legend.get_texts()):
-            expected = _spearman_by_definition([x for x, _ in item.points], [y for _, y in item.points])
-            assert f'{expected:.2f}'.replace('-', '−') in text.get_text()
-            assert f'{len(item.plotted)}件' in text.get_text()
-    finally:
-        plt.close(figure)
-
-
-def test_overlay_marks_coincident_points_and_single_packet_line(tmp_path, font):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.overlay import (build_overlay, coincident_points, common_xlim,
-                                                           load_series, single_packet_distance)
-    paths = _overlay_bundles(tmp_path)
-    series = load_series([('R', paths['random'])])
-    reference = single_packet_distance(OVERLAY_OVERALL)
+def test_single_packet_distance_is_exact_and_matches_ks():
+    from mawi_global_analysis.flow_size_ks.metrics import single_packet_distance
+    overall = {1: 600, 2: 200, 5: 150, 40: 50}
+    reference = single_packet_distance(overall)
     assert reference == Fraction(400, 1000)
-    # two /24s with one 1-packet flow each: same n and exactly the same D
-    assert coincident_points(series[0]) == {(1, float(reference)): 2}
-    figure, ax, legend = build_overlay(series, 1, font, xlim=common_xlim(series), reference=reference)
-    try:
-        assert ax.texts == []  # multiplicity is recorded in overlay.json, not drawn
-        (line,) = [l for l in ax.get_lines() if l.get_ydata()[0] == pytest.approx(float(reference))]
-        assert '0.400' in legend.get_texts()[-1].get_text()
-    finally:
-        plt.close(figure)
-
-
-def test_overlay_rejects_incomparable_or_bad_input(tmp_path):
-    from mawi_global_analysis.flow_size_ks.overlay import load_series, parse_series
-    paths = _overlay_bundles(tmp_path)
-    (tmp_path / 'other').mkdir()
-    other = _synthetic_bundle(tmp_path / 'other', {'10.3.0.0/24': {1: 5}}, {1: 500, 2: 300, 5: 150, 40: 50})
-    with pytest.raises(ValueError, match='overall'):
-        load_series([('A', paths['volume']), ('B', other)])
-    with pytest.raises(ValueError, match='unique'):
-        load_series([('A', paths['volume']), ('A', paths['flows'])])
-    with pytest.raises(ValueError, match='more than once'):
-        load_series([('A', paths['volume']), ('B', paths['volume'])])
-    with pytest.raises(FileNotFoundError, match='summary.json'):
-        load_series([('A', tmp_path / 'missing')])
-    with pytest.raises(ValueError, match='at most'):
-        load_series([(str(i), paths['volume']) for i in range(5)])
-    assert parse_series('ランダム/24=results/x') == ('ランダム/24', Path('results/x'))
-    for bad in ('results/x', '=results/x', 'A='):
-        with pytest.raises(ValueError, match='--series'):
-            parse_series(bad)
-
-
-def test_overlay_cli_writes_stages_atomically(tmp_path, font):
-    from mawi_global_analysis.flow_size_ks.cli import main
-    paths = _overlay_bundles(tmp_path)
-    output = tmp_path / 'overlay'
-    args = ['overlay', '--series', f'通信量基準={paths["volume"]}', '--series', f'フロー数基準={paths["flows"]}',
-            '--series', f'ランダム/24={paths["random"]}', '--output', str(output), '--font', font,
-            '--single-packet-line', '--dpi', '72']
-    assert main(args) == 0
-    names = sorted(p.name for p in output.iterdir())
-    assert names == sorted(['overlay.json'] + [f'ks_vs_flow_count_overlay_stage{k}.{e}'
-                                               for k in (1, 2, 3) for e in ('pdf', 'png')])
-    record = json.loads((output / 'overlay.json').read_text())
-    assert [s['label'] for s in record['series']] == ['通信量基準', 'フロー数基準', 'ランダム/24']
-    assert [s['series'] for s in record['stages']] == [['通信量基準'], ['通信量基準', 'フロー数基準'],
-                                                       ['通信量基準', 'フロー数基準', 'ランダム/24']]
-    for stage in record['stages']:
-        for entry in stage['files'].values():
-            assert sha256_file(output / entry['name']) == entry['sha256']
-    assert record['single_packet_line']['numerator'] == 2 and record['single_packet_line']['denominator'] == 5
-    for item, path in zip(record['series'], (paths['volume'], paths['flows'], paths['random'])):
-        assert item['bundle_summary_sha256'] == sha256_file(path / 'summary.json')
-    assert main(args) == 1  # never overwrites
-    leftovers = [p.name for p in tmp_path.iterdir() if p.name.startswith('.flow-size-ks-overlay-')]
-    assert leftovers == []
-
-
-def test_overlay_failure_leaves_nothing(tmp_path, font, monkeypatch):
-    from mawi_global_analysis.flow_size_ks import overlay
-    paths = _overlay_bundles(tmp_path)
-    monkeypatch.setattr(overlay, '_save', lambda *a, **k: (_ for _ in ()).throw(ValueError('boom')))
-    with pytest.raises(ValueError, match='boom'):
-        overlay.render_overlay([('A', paths['volume'])], tmp_path / 'out', font=font)
-    assert not (tmp_path / 'out').exists()
-    assert not [p for p in tmp_path.iterdir() if p.name.startswith('.flow-size-ks-overlay-')]
-
-
-@pytest.mark.parametrize('low, high, expected', [
-    (2.2e5, 4.0e6, [5e5, 1e6, 2e6]),            # narrow: 2x and 5x ticks are labelled too
-    (0.6, 4.0e6, [1, 10, 100, 1e3, 1e4, 1e5, 1e6]),  # wide: decades only
-])
-def test_log_ticks_label_a_narrow_range(low, high, expected):
-    import matplotlib.pyplot as plt
-    from mawi_global_analysis.flow_size_ks.figure import apply_log_ticks
-    figure, ax = plt.subplots()
-    try:
-        ax.set_xscale('log')
-        ax.set_xlim(low, high)
-        apply_log_ticks(ax, low, high)
-        ticks = [t for t in ax.xaxis.get_majorticklocs() if low <= t <= high]
-        assert ticks == pytest.approx(expected)
-        labels = [ax.xaxis.get_major_formatter()(t, i) for i, t in enumerate(ticks)]
-        assert all(label for label in labels)
-        if high / low < 100:
-            assert labels == [r'$\mathdefault{5\times10^{5}}$', r'$\mathdefault{10^{6}}$',
-                              r'$\mathdefault{2\times10^{6}}$']
-    finally:
-        plt.close(figure)
+    # by definition: the D of a prefix whose flows all have one packet
+    for flows in (1, 7, 600):
+        result = metrics.ks_exact(overall, {1: flows})
+        assert result.distance == reference and result.x_star == 1
+    assert single_packet_distance({2: 3, 5: 1}) == 1  # no 1-packet flow in Overall
 
 
 def test_random30_export_and_render_through_cli(tmp_path, font):
@@ -778,11 +551,10 @@ def test_random30_export_and_render_through_cli(tmp_path, font):
     assert ks_cli(['render', '--input', str(output), '--font', font, '--dpi', '100']) == 0
     figures = output / 'figures'
     info = json.loads((figures / 'figures.json').read_text())
-    assert set(info['files']) == {'ks', 'packets', 'bytes', 'flows', 'ks_vs_flow_count'}
+    assert set(info['files']) == {'ks', 'packets', 'bytes', 'flows'}
     for files in info['files'].values():
         assert set(files) == {'pdf', 'png'}
         for file in files.values():
             assert sha256_file(figures / file['name']) == file['sha256']
-    assert not info['ks_vs_flow_count_excluded_prefixes']
     html = (figures / 'dashboard.html').read_text()
     assert all(record.prefix in html for record in data.prefixes)

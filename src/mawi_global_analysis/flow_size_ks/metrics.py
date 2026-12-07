@@ -104,3 +104,13 @@ def ks_numpy(left: Mapping[int, int], right: Mapping[int, int]) -> float:
     cdf_a = np.where(ia >= 0, fa[np.clip(ia, 0, None)], 0.0)
     cdf_b = np.where(ib >= 0, fb[np.clip(ib, 0, None)], 0.0)
     return float(np.max(np.abs(cdf_a - cdf_b)))
+
+
+def single_packet_distance(overall: Mapping[int, int]) -> Fraction:
+    """``D`` of a prefix whose flows all have one packet: ``1 - F_Overall(1)``.
+
+    Such a prefix has ``F_Prefix(1) = 1``, so its KS distance from Overall is
+    attained at ``x* = 1`` and depends only on the Overall frequencies. It serves
+    as the reference value for single-packet prefixes.
+    """
+    return 1 - Fraction(overall.get(1, 0), sum(overall.values()))

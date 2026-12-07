@@ -8,10 +8,6 @@ Each panel draws both ECDFs with ``matplotlib.axes.Axes.ecdf`` (weights =
 integer frequencies), i.e. the library computes the step functions itself, and
 marks ``x*`` with a double arrow between the two CDF values. The same Figure is
 saved as PDF (paper) and PNG (dashboard), so both show identical content.
-
-A second, standalone figure plots every prefix's KS value ``D`` against its flow
-count ``n`` (log axis), from the same verified records as the panel titles,
-and states their Spearman rank correlation inside the axes.
 """
 from __future__ import annotations
 
@@ -27,11 +23,9 @@ import matplotlib
 
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
 from matplotlib import font_manager  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.ticker import (FixedLocator, FuncFormatter, LogFormatterSciNotation, LogLocator,  # noqa: E402
-                               NullFormatter)
+from matplotlib.ticker import FixedLocator, LogFormatterSciNotation, LogLocator, NullFormatter  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from mawi_global_analysis.hashing import sha256_file  # noqa: E402
@@ -46,11 +40,6 @@ COLUMNS = 4
 PANEL_HEIGHT_MM = 22
 HEADER_MM = 14
 FOOTER_MM = 12
-# KS value versus prefix flow count: one standalone panel (0.7 \textwidth).
-SCATTER_NAME = 'ks_vs_flow_count'
-SCATTER_WIDTH_MM = 105
-SCATTER_HEIGHT_MM = 70
-SCATTER_Y_TOP = 1.16
 SORT_KEYS: dict[str, tuple[str, str]] = {
     'ks': ('KS値順', 'ks_distance'),
     'packets': ('パケット数順', 'packet_count_total'),
@@ -271,93 +260,6 @@ def build_figure(bundle: Bundle, key: str, font: str):
     return figure, ordered, axes[:len(ordered)]
 
 
-# Below this ratio between the ends of a log axis, at most two decades are visible,
-# so 2x and 5x ticks are labelled as well (otherwise a single "10^6" may be the only label).
-NARROW_LOG_RANGE = 100
-
-
-def _scientific(value: float, _position=None) -> str:
-    exponent = math.floor(math.log10(value) + 1e-9)
-    mantissa = round(value / 10 ** exponent)
-    if mantissa == 1:
-        return rf'$\mathdefault{{10^{{{exponent}}}}}$'
-    return rf'$\mathdefault{{{mantissa}\times10^{{{exponent}}}}}$'
-
-
-def apply_log_ticks(ax, low: float, high: float) -> None:
-    """Log x ticks: labelled decades; over a narrow range also labelled 2x and 5x ticks.
-
-    Minor ticks (unlabelled) mark every 2..9 multiple. The labels are exact values
-    written as ``m x 10^k``.
-    """
-    if not 0 < low < high:
-        raise ValueError(f'invalid log axis range: {low}, {high}')
-    ax.xaxis.set_minor_locator(LogLocator(base=10, subs=range(2, 10), numticks=100))
-    ax.xaxis.set_minor_formatter(NullFormatter())
-    if high / low >= NARROW_LOG_RANGE:
-        ax.xaxis.set_major_locator(LogLocator(base=10, numticks=100))
-        ax.xaxis.set_major_formatter(LogFormatterSciNotation(base=10))
-        return
-    ticks = [m * 10.0 ** k for k in range(math.floor(math.log10(low)), math.ceil(math.log10(high)) + 1)
-             for m in (1, 2, 5) if low <= m * 10.0 ** k <= high]
-    ax.xaxis.set_major_locator(FixedLocator(ticks))
-    ax.xaxis.set_major_formatter(FuncFormatter(_scientific))
-
-
-def spearman(xs: list[float], ys: list[float]) -> float | None:
-    """Spearman rank correlation (average ranks for ties); ``None`` when undefined.
-
-    Undefined means fewer than 3 points or a constant variable. Descriptive only:
-    no p-value is computed (the selected prefixes are not a random sample).
-    """
-    if len(xs) != len(ys):
-        raise ValueError('spearman needs equal-length inputs')
-    if len(xs) < 3 or len(set(xs)) < 2 or len(set(ys)) < 2:
-        return None
-    rx = pd.Series(xs, dtype='float64').rank(method='average').to_numpy()
-    ry = pd.Series(ys, dtype='float64').rank(method='average').to_numpy()
-    return float(np.corrcoef(rx, ry)[0, 1])
-
-
-def _spearman_label(rho: float | None, count: int) -> str:
-    value = '定義できない' if rho is None else f'{rho:.2f}'.replace('-', '−')
-    return f'Spearman順位相関 ρ = {value}（{count}件）'
-
-
-def build_ks_flow_scatter(bundle: Bundle, font: str):
-    """Return ``(figure, axes, plotted_records)``: one point per prefix at (n, D).
-
-    ``n`` is the prefix flow count and ``D`` its exact KS value, both from the
-    verified bundle (the same values as the panel titles). A prefix with no flows
-    has no KS value and is not plotted; ``D = 0`` is plotted. Points follow the
-    flow-count order so that ``plotted_records[i]`` is the i-th scatter offset.
-    """
-    plotted = [r for r in sort_records(bundle.prefixes, 'flows') if r.ks_distance is not None]
-    if not plotted:
-        raise ValueError('no prefix has flows; cannot draw KS versus flow count')
-    xs = [r.flow_count for r in plotted]
-    ys = [float(r.ks_distance) for r in plotted]
-    with plt.rc_context(_style(font)):
-        figure, ax = plt.subplots(figsize=(SCATTER_WIDTH_MM * MM, SCATTER_HEIGHT_MM * MM),
-                                  layout='constrained')
-        ax.scatter(xs, ys, s=14, color=PREFIX_COLOR, edgecolors='white', linewidths=0.4, zorder=3)
-        ax.set_xscale('log')
-        # Multiplicative margins (log space) keep the outermost points (e.g. n = 1) off the spines.
-        ax.set_xlim(min(xs) / 1.6, max(xs) * 1.6)
-        # D <= 1, so the band above 1.04 is always empty and holds the correlation label.
-        ax.set_ylim(-0.04, SCATTER_Y_TOP)
-        apply_log_ticks(ax, *ax.get_xlim())
-        ax.yaxis.set_major_locator(FixedLocator([0, 0.2, 0.4, 0.6, 0.8, 1.0]))
-        ax.grid(which='major', color='0.88', lw=0.4)
-        ax.set_axisbelow(True)
-        ax.tick_params(which='both', direction='out', pad=1.5, labelsize=6.5)
-        ax.set_xlabel('Prefixのフロー数 n（対数軸）', fontsize=7)
-        ax.set_ylabel('KS値 D（Overallとの差）', fontsize=7)
-        ax.text(0.985, (SCATTER_Y_TOP + 1.04) / 2, _spearman_label(spearman(xs, ys), len(xs)),
-                transform=ax.get_yaxis_transform(), ha='right', va='center', fontsize=7)
-    return figure, ax, plotted
-
-
 def _save(figure, family: str, paths: dict[str, Path], title: str, dpi: int) -> None:
     with plt.rc_context(_style(family)):
         figure.savefig(paths['pdf'], metadata={'Title': title, 'CreationDate': None})
@@ -367,8 +269,7 @@ def _save(figure, family: str, paths: dict[str, Path], title: str, dpi: int) -> 
 
 def render_figures(bundle_dir: Path, output_dir: Path | None = None, *, font: str | None = None,
                    font_file: Path | None = None, dpi: int = 300) -> dict[str, dict[str, Path]]:
-    """Write ``flow_size_ks_<key>.pdf/.png`` for every sort key and
-    ``ks_vs_flow_count.pdf/.png`` into a new directory."""
+    """Write ``flow_size_ks_<key>.pdf/.png`` for every sort key into a new directory."""
     bundle = load_bundle(bundle_dir)
     output = Path(output_dir).expanduser() if output_dir else bundle.path / 'figures'
     if output.exists():
@@ -381,19 +282,9 @@ def render_figures(bundle_dir: Path, output_dir: Path | None = None, *, font: st
         paths = {'pdf': output / f'flow_size_ks_{key}.pdf', 'png': output / f'flow_size_ks_{key}.png'}
         _save(figure, family, paths, f'Flow-size ECDF vs Overall ({key})', dpi)
         written[key] = paths
-    figure, _, plotted = build_ks_flow_scatter(bundle, family)
-    paths = {'pdf': output / f'{SCATTER_NAME}.pdf', 'png': output / f'{SCATTER_NAME}.png'}
-    _save(figure, family, paths, 'KS distance vs prefix flow count', dpi)
-    written[SCATTER_NAME] = paths
-    plotted_names = {r.prefix for r in plotted}
     (output / 'figures.json').write_text(json.dumps({
         'bundle': str(bundle.path), 'bundle_summary_sha256': sha256_file(bundle.path / 'summary.json'),
         'font': family, 'dpi': dpi, 'width_mm': FIGURE_WIDTH_MM,
-        f'{SCATTER_NAME}_width_mm': SCATTER_WIDTH_MM,
-        f'{SCATTER_NAME}_excluded_prefixes': [r.prefix for r in bundle.prefixes
-                                               if r.prefix not in plotted_names],
-        f'{SCATTER_NAME}_spearman': spearman([r.flow_count for r in plotted],
-                                             [float(r.ks_distance) for r in plotted]),
         'files': {key: {kind: {'name': p.name, 'sha256': sha256_file(p)} for kind, p in paths.items()}
                   for key, paths in written.items()}}, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     return written

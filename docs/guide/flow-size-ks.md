@@ -30,7 +30,7 @@ uv run python -m mawi_global_analysis.flow_size_ks aggregate \
   --root . --dataset 202604081400 --run <baseline run名> \
   --output results/202604081400/flow-size-ks-<baseline run名>
 
-# 2. 作図：4種類の並び順 × PDF/PNG、KS値–フロー数の散布図、dashboard.html を <input>/figures/ に出力
+# 2. 作図：4種類の並び順 × PDF/PNG、dashboard.html を <input>/figures/ に出力
 uv run python -m mawi_global_analysis.flow_size_ks render \
   --input results/202604081400/flow-size-ks-<baseline run名>
 ```
@@ -79,7 +79,6 @@ uv run python -m mawi_global_analysis.flow_size_ks render --input "$KS_OUTPUT"
 | `summary.json` | 入力runのmanifest・config・artifactの識別情報、コードのハッシュとgit commit、両CSVのSHA-256 |
 | `figures/flow_size_ks_<key>.pdf` | 論文用（幅150 mm = `ics-thesis.sty` の `\textwidth`）。`<key>` は `ks` / `packets` / `bytes` / `flows` |
 | `figures/flow_size_ks_<key>.png` | 上と同じFigureから保存したPNG（300 dpi） |
-| `figures/ks_vs_flow_count.pdf` / `.png` | 横軸に各Prefixのフロー数 n（対数）、縦軸にKS値 D をとった散布図（幅105 mm = 0.7`\textwidth`）。PDFとPNGは同じFigureから保存 |
 | `figures/dashboard.html` | プルダウンで並び順を切り替える単体HTML（PNGを埋め込み、下に同じ順の数値表） |
 
 ## 図
@@ -95,51 +94,14 @@ uv run python -m mawi_global_analysis.flow_size_ks render --input "$KS_OUTPUT"
   単体でパスが表示されることを確認する（TeX Liveが無い環境では空になり、`--font-file` が空のため停止する）。
   利用できる日本語フォントは `fc-list :lang=ja family` で確認できる。
 - PDFはフォントを埋め込む（`pdf.fonttype=42`）。
-- 散布図 `ks_vs_flow_count` は1 Prefix = 1点で、n と D はパネル見出しと同じ検証済みの値を使う。フローが無いPrefix（D が定義されない）は描かず、`figures.json` の `ks_vs_flow_count_excluded_prefixes` に記録する。D=0 の点は描く。点にPrefix名は付けない（対応はダッシュボードの表で確認する）。x軸は対数で、範囲はデータの最小・最大の1.6倍の余白。
-  図の上端（D>1の空き帯、点と重ならない）に Spearman 順位相関 ρ（同順位は平均順位）と点数を書く。記述統計としてのみ示し、p値は計算しない（選定方式ごとに観測したPrefix群の記述に用いるため）。点が3未満、または n か D が全て同じ値のときは「定義できない」と表示する。値は `figures.json` の `ks_vs_flow_count_spearman` にも記録する。
 - 作図前に `summary.json` のハッシュを照合し、全PrefixのKS値を度数から再計算して
   `prefix_stats.csv` と一致することを確認する。
 
-## 選定方式の重ね描き（段階表示）
+## 基準値：全フローが1パケットのPrefixのD
 
-通信量基準・フロー数基準・Random /24 など、選び方の違う集計結果を **同じ軸** の
-KS値–フロー数散布図に重ねる。`--series` を重ねたい順に並べると、段階 k の図には
-最初の k 個の選び方を描く（スライドで1つずつ足していく用途）。
-
-```bash
-uv run python -m mawi_global_analysis.flow_size_ks overlay \
-  --series 通信量基準=results/202604081400/flow-size-ks-agurim-ipv4-tcp-udp-v4 \
-  --series フロー数基準=results/202604081400/flow-size-ks-canonical-2stage-flow-t1-h0-v4 \
-  --series ランダム/24=results/202604081400/flow-size-ks-random24-n30-s20260408 \
-  --output results/202604081400/flow-size-ks-overlay-random24-n30-s20260408 \
-  --font-file "$(kpsewhich HaranoAjiGothic-Regular.otf)"
-```
-
-- 各集計結果は `render` と同じく、ハッシュ照合と全KS値の厳密な再計算をしてから描く。
-- 重ねる集計結果は `dataset_id`・`run_name`（フローを読んだrun）・Overallの集計値と度数が
-  すべて一致しなければ停止する（Overallが違うとDを比べられないため）。`--selection-run` で
-  同じ `--run` から集計した結果どうしなら一致する。
-- 段階の図はどれも同じ大きさ・同じ軸範囲になる。x軸の範囲は全ての選び方の n の最小・最大
-  （1.6倍の余白）から1回だけ決める。凡例には全ての選び方の行を最初から確保し、まだ描かない
-  選び方の行は透明にする。スライドで切り替えても点や軸が動かない。
-- 色と形は選び方の順に固定（青・丸、橙・三角、緑・四角、赤紫・菱形。最大4つ）。点は白抜きで、
-  別の選び方の点が同じ位置に重なっても両方見える。
-- 凡例の各行に件数と、その選び方の中での Spearman ρ を書く（記述統計、p値なし）。選び方をまたいだ
-  ρ は計算しない。
-- 同じ選び方の中で n と D が厳密に一致する点（例：Random /24 の「1フロー・1パケット」の/24）は
-  1点に重なる。図には件数を書かず、`overlay.json` の `coincident_points` に記録する。
-- `--single-packet-line` を付けると、全フローが1パケットのPrefixがとるD（= 1 − F_Overall(1)）を
-  破線で描き、凡例に値を書く。x* = 1 で Prefix 側の F(1) = 1 のときの D で、Overallの度数だけから
-  厳密に決まる。
-- 出力先が既にあれば停止する。一時ディレクトリに全部作ってから一括で移す。
-
-| ファイル | 内容 |
-| --- | --- |
-| `ks_vs_flow_count_overlay_stage<k>.pdf` / `.png` | 段階 k（最初の k 個の選び方）。幅105 mm。PDFとPNGは同じFigureから保存 |
-| `overlay.json` | 各選び方のラベル・集計結果のパスと `summary.json` のsha256・選定run名・件数・ρ・重なった点、x軸範囲、破線の値（分数）、段階ごとのファイルとsha256 |
-
-対数軸の目盛りは、範囲が2桁未満（右端/左端 < 100）のときは 2×10^k と 5×10^k にもラベルを付ける
-（`render` の散布図も同じ。範囲が狭いと 10^6 しか表示されなかったため）。
+`metrics.single_packet_distance(overall)` は、全フローが1パケットのPrefixがとるKS値
+D = 1 − F_Overall(1)（= 1 − Overallの1パケットフローの割合）を分数で厳密に返す。
+x* = 1 で Prefix 側の F(1) = 1 となるため、Overallの度数だけで決まる。現在の図には描かない。
 
 ## 証拠の範囲
 
