@@ -1,6 +1,7 @@
 """Immutable Random /24 runs, streaming membership and reconstructive verification."""
 from __future__ import annotations
 
+from contextlib import closing
 import csv
 from datetime import UTC, datetime
 from ipaddress import IPv4Network
@@ -17,16 +18,16 @@ import yaml
 from mawi_global_analysis.aguri_two_stage.stage import publish
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.membership import MEMBERSHIP_COLUMNS, build_membership
-from .population import build_population, exclusion_set, included, iter_flow_chunks, iter_population
-from .sampling import ALGORITHM, prefix_hash, select_prefixes, validate_settings
+from .population import build_population, included, iter_flow_chunks, iter_population
+from .sampling import ALGORITHM, SAMPLE_COUNT, SEED, prefix_hash, select_prefixes, validate_seed
 from .validation import check_name, recheck_inputs, validate_inputs
 
-SCHEMA = 'random-prefix-selection-run-v1'
+SCHEMA = 'random-prefix-selection-run-v2'
 PREFIX_COLUMNS = ('prefix', 'prefix_length', 'normalized_prefix_24', 'selected_for_analysis',
                   'analysis_scope', 'selection_rank', 'observed_flow_count',
                   'observed_packet_count', 'observed_byte_count')
 OUTPUTS = {'prefixes': 'prefixes.csv', 'flow_prefix_membership': 'flow_prefix_membership.csv',
-           'selection_population': 'selection_population.csv', 'excluded_prefixes': 'excluded_prefixes.csv',
+           'selection_population': 'selection_population.csv',
            'selection_config': 'selection_config.yaml'}
 
 
@@ -34,30 +35,21 @@ def implementation() -> dict:
     package = Path(__file__).resolve().parent
     shared = package.parent
     paths = [*package.glob('*.py'), *(shared / name for name in
-             ('membership.py', 'prefix.py', 'hashing.py', 'flow_stage.py', 'flow_length.py',
-              'agurim_prime/stage.py', 'aguri_two_stage/stage.py', 'aguri_two_stage/validation.py',
-              'normalized24/analysis.py'))]
+             ('membership.py', 'hashing.py', 'config.py', 'flow_stage.py', 'aguri_two_stage/stage.py'))]
     return {str(p.relative_to(shared)): sha256_file(p) for p in sorted(paths)}
 
 
-def config(count: int, seed: int) -> dict:
-    validate_settings(count, seed)
-    return dict(method='random24-exclude-flow-packet', algorithm=ALGORITHM, algorithm_version=1,
-                count=count, seed=seed, prefix_length=24, replacement=False,
+def config() -> dict:
+    return dict(method='random24-observed', algorithm=ALGORITHM, algorithm_version=1,
+                count=SAMPLE_COUNT, seed=SEED, prefix_length=24, replacement=False,
                 hash_input='ASCII(algorithm) + NUL + uint64be(seed) + IPv4 network address (4 bytes)',
                 ranking='digest bytes ascending; ties by numeric network address ascending',
                 set_hash='SHA256(ASCII(mawi-random24-set-v1) + NUL + numeric-ascending packed addresses)',
                 selection_hash='SHA256(ASCII(mawi-random24-selection-v1) + NUL + rank-ordered packed addresses)',
-                population='observed canonical IPv4 TCP/UDP src OR dst /24s minus parents of selected Flow18 and Packet15 prefixes',
+                population='distinct observed /24 networks of canonical IPv4 TCP/UDP src and dst endpoints',
+                exclude_existing_selections=False, traffic_weighting=False,
                 minimum_traffic_thresholds=[], scan_removal=False, membership='src_ip OR dst_ip',
-                source_selected_counts=dict(flow=18, packet=15),
-                canonical_byte_definition='sum of original Ethernet frame lengths (PCAP orig_len); byte_count = frame_byte_count',
-                downstream_byte_definition='original_frame_bytes uses original PCAP record lengths; may differ on truncation',
-                comparison_limitations=['native prefix lengths differ: Random fixed /24, source /24-/32',
-                                        'selection counts remain Flow18/Packet15/Random default18',
-                                        'flows can be shared across groups through their other endpoint',
-                                        'conditional observed-TCP/UDP population; not all IPv4 space',
-                                        'SHA-256 pseudorandom ranking; no exact-uniformity proof over finite seeds'])
+                canonical_byte_definition='sum of original Ethernet frame lengths (PCAP orig_len); byte_count = frame_byte_count')
 
 
 def write_membership_and_counts(flows: Path, selected: tuple[IPv4Network, ...], output: Path,
@@ -67,7 +59,8 @@ def write_membership_and_counts(flows: Path, selected: tuple[IPv4Network, ...], 
     edge_count = 0
     # Disk-backed global uniqueness also protects callers using this writer alone.
     with tempfile.TemporaryDirectory(prefix='.random-membership-', dir=output.parent) as temp:
-        with sqlite3.connect(Path(temp)/'ids.sqlite') as db, output.open('w', newline='', encoding='utf-8') as stream:
+        with (closing(sqlite3.connect(Path(temp)/'ids.sqlite')) as db,
+              output.open('w', newline='', encoding='utf-8') as stream):
             db.execute('PRAGMA cache_size=-8192')
             db.execute('CREATE TABLE ids (id TEXT PRIMARY KEY) WITHOUT ROWID')
             writer = csv.DictWriter(stream, fieldnames=MEMBERSHIP_COLUMNS, lineterminator='\n')
@@ -115,35 +108,27 @@ def _write_csv(path: Path, columns: tuple, rows) -> int:
     return n
 
 
-def _produce(work: Path, scratch: Path, validated: dict, count: int, seed: int, chunksize: int) -> dict:
-    settings = config(count, seed)
+def _produce(work: Path, validated: dict, chunksize: int) -> dict:
+    settings = config()
     flows = Path(validated['source']['path'])
-    runs = validated['runs']
-    excluded = exclusion_set(runs['flow']['selected_prefixes'], runs['packet']['selected_prefixes'])
-    excluded_set = set(excluded)
-    with sqlite3.connect(scratch/'population.sqlite') as db:
-        audit = build_population(flows, db, chunksize=chunksize)
-        if audit['input_rows'] != validated['source']['row_count']:
-            raise ValueError('canonical row count mismatch')
-        selected = select_prefixes((p for p in iter_population(db) if p not in excluded_set), count=count, seed=seed)
-        ranks = {p: i for i, p in enumerate(selected, 1)}
-        membership = write_membership_and_counts(flows, selected, work/OUTPUTS['flow_prefix_membership'], chunksize=chunksize)
-        row_counts = dict(flow_prefix_membership=membership['row_count'])
-        row_counts['prefixes'] = _write_csv(work/OUTPUTS['prefixes'], PREFIX_COLUMNS,
-            ((str(p), 24, str(p), True, 'native', i, *membership['counts'][str(p)]) for i, p in enumerate(selected, 1)))
-        row_counts['selection_population'] = _write_csv(work/OUTPUTS['selection_population'],
-            ('prefix', 'excluded', 'eligible', 'selected_for_analysis', 'selection_rank'),
-            ((str(p), p in excluded_set, p not in excluded_set, p in ranks, ranks.get(p, '')) for p in iter_population(db)))
-        row_counts['excluded_prefixes'] = _write_csv(work/OUTPUTS['excluded_prefixes'],
-            ('source_basis', 'run_name', 'native_prefix', 'parent_prefix_24'),
-            ((mode, runs[mode]['run_name'], native, str(exclusion_set([native], [])[0]))
-             for mode in ('flow', 'packet') for native in runs[mode]['selected_prefixes']))
-        original = audit['population_count']
-        removed = sum(p in excluded_set for p in iter_population(db))
-        population = dict(original_count=original, exclusion_count=len(excluded), removed_count=removed,
-                          eligible_count=original-removed, population_sha256=prefix_hash(iter_population(db)),
-                          exclusion_sha256=prefix_hash(excluded),
-                          eligible_sha256=prefix_hash(p for p in iter_population(db) if p not in excluded_set), audit=audit)
+    row_counts = {}
+    with tempfile.TemporaryDirectory(prefix='.random-population-', dir=work.parent) as temp:
+        with closing(sqlite3.connect(Path(temp)/'population.sqlite')) as db:
+            audit = build_population(flows, db, chunksize=chunksize)
+            if audit['input_rows'] != validated['source']['row_count']:
+                raise ValueError('canonical row count mismatch')
+            selected = select_prefixes(iter_population(db))
+            ranks = {p: i for i, p in enumerate(selected, 1)}
+            row_counts['selection_population'] = _write_csv(
+                work/OUTPUTS['selection_population'], ('prefix', 'selected_for_analysis', 'selection_rank'),
+                ((str(p), p in ranks, ranks.get(p, '')) for p in iter_population(db)))
+            population = dict(count=audit['population_count'],
+                              population_sha256=prefix_hash(iter_population(db)), audit=audit)
+    membership = write_membership_and_counts(flows, selected, work/OUTPUTS['flow_prefix_membership'], chunksize=chunksize)
+    row_counts['flow_prefix_membership'] = membership['row_count']
+    row_counts['prefixes'] = _write_csv(
+        work/OUTPUTS['prefixes'], PREFIX_COLUMNS,
+        ((str(p), 24, str(p), True, 'native', i, *membership['counts'][str(p)]) for p, i in ranks.items()))
     text = yaml.safe_dump(settings, sort_keys=True)
     with (work/OUTPUTS['selection_config']).open('w', encoding='utf-8') as stream:
         stream.write(text)
@@ -151,25 +136,28 @@ def _produce(work: Path, scratch: Path, validated: dict, count: int, seed: int, 
         os.fsync(stream.fileno())
     row_counts['selection_config'] = 1  # one configuration document
     return dict(config=dict(content=settings, text=text, hash=sha256_file(work/OUTPUTS['selection_config'])),
-                population=population, selection=dict(count=count, seed=seed, algorithm=ALGORITHM,
+                population=population, selection=dict(count=SAMPLE_COUNT, seed=SEED, algorithm=ALGORITHM,
                 algorithm_version=1, prefixes=list(map(str, selected)), sha256=prefix_hash(selected, ranked=True)),
                 row_counts=row_counts)
 
 
-def _verify_staged(work: Path, manifest: dict, validated: dict, *, chunksize: int) -> None:
-    if manifest.get('schema_version') != SCHEMA or manifest.get('status') != 'success':
+def _check_manifest_schema(manifest: dict) -> None:
+    if not isinstance(manifest, dict) or manifest.get('schema_version') != SCHEMA or manifest.get('status') != 'success':
         raise ValueError('invalid random run schema/status')
+
+
+def _verify_staged(work: Path, manifest: dict, validated: dict, *, chunksize: int) -> None:
+    _check_manifest_schema(manifest)
     if manifest.get('input') != {'sha256': validated['source']['capture_sha256']}:
         raise ValueError('random input capture identity mismatch')
     if manifest.get('validated_inputs') != validated:
         raise ValueError('random source identity mismatch')
     if manifest.get('implementation_sha256') != implementation():
         raise ValueError('random implementation identity mismatch')
-    selection = manifest['selection']
     with tempfile.TemporaryDirectory(prefix='.random-verify-', dir=work.parent) as temp:
         temp = Path(temp)
         expected = temp/'outputs'; expected.mkdir()
-        result = _produce(expected, temp, validated, selection['count'], selection['seed'], chunksize)
+        result = _produce(expected, validated, chunksize)
         for key in ('config', 'population', 'selection'):
             if manifest.get(key) != result[key]:
                 raise ValueError(f'random {key} differs from reconstructed selection')
@@ -184,13 +172,12 @@ def _verify_staged(work: Path, manifest: dict, validated: dict, *, chunksize: in
     recheck_inputs(validated['tracked_inputs'])
 
 
-def run_random_selection(root: Path, dataset_id: str, run_name: str, flows: Path,
-                         flow_run: str, packet_run: str, *, count: int = 18,
-                         seed: int = 20260408, chunksize: int = 100000) -> Path:
+def run_random_selection(root: Path, dataset_id: str, run_name: str, flows: Path, *,
+                         seed: int = SEED, chunksize: int = 100000) -> Path:
     root = Path(root).expanduser().resolve()
-    for name in (dataset_id, run_name, flow_run, packet_run):
+    for name in (dataset_id, run_name):
         check_name(name)
-    validate_settings(count, seed)
+    validate_seed(seed)
     if type(chunksize) is not int or chunksize < 1:
         raise ValueError('chunksize must be positive')
     run = root/'results'/dataset_id/run_name
@@ -200,12 +187,12 @@ def run_random_selection(root: Path, dataset_id: str, run_name: str, flows: Path
         if parent.is_symlink():
             raise ValueError('output parent symlink not accepted')
     code = implementation()
-    validated = validate_inputs(root, dataset_id, flows, flow_run, packet_run)
+    validated = validate_inputs(root, dataset_id, flows)
     run.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.random-run-', dir=run.parent) as temp:
         scratch = Path(temp)
         work = scratch/'outputs'; work.mkdir()
-        result = _produce(work, scratch, validated, count, seed, chunksize)
+        result = _produce(work, validated, chunksize)
         try:
             repo = Path(__file__).resolve().parents[3]
             commit = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True, stderr=subprocess.DEVNULL).strip()
@@ -215,7 +202,7 @@ def run_random_selection(root: Path, dataset_id: str, run_name: str, flows: Path
         manifest = dict(schema_version=SCHEMA, status='success', dataset_id=dataset_id, run_name=run_name,
                         input={'sha256': validated['source']['capture_sha256']}, validated_inputs=validated,
                         implementation_sha256=code, git_commit=commit, created_at=datetime.now(UTC).isoformat(),
-                        evidence_level='saved canonical selection; real MAWI execution and capture window not independently asserted',
+                        evidence_level='saved canonical selection; capture identity from flow manifest',
                         stages=[dict(name='canonical_flows', status='reused'), dict(name='selection', status='completed'),
                                 dict(name='membership', status='completed')],
                         **{k: result[k] for k in ('config', 'population', 'selection')}, artifacts=artifacts)
@@ -233,16 +220,21 @@ def run_random_selection(root: Path, dataset_id: str, run_name: str, flows: Path
 def verify_run(path: Path, *, chunksize: int = 100000) -> dict:
     path = Path(path).expanduser().resolve()
     manifest = json.loads(path.read_text(encoding='utf-8'))
-    if not isinstance(manifest, dict):
-        raise ValueError('random manifest must be an object')
+    _check_manifest_schema(manifest)
     check_name(manifest['dataset_id']); check_name(manifest['run_name'])
     saved = manifest['validated_inputs']
     root = Path(saved['root'])
     expected = root/'results'/manifest['dataset_id']/manifest['run_name']/'run_manifest.json'
     if path != expected:
         raise ValueError('random manifest path/name mismatch')
-    validated = validate_inputs(root, manifest['dataset_id'], Path(saved['source']['path']),
-                                saved['runs']['flow']['run_name'], saved['runs']['packet']['run_name'])
+    flows = Path(saved['source']['path'])
+    # Check only the two expected source paths before reconstructing the current identity.
+    tracked = saved['tracked_inputs']
+    source_paths = {str(flows), str(flows.with_name('flow_manifest.json').resolve())}
+    if set(tracked) != source_paths:
+        raise ValueError('random input inventory mismatch')
+    recheck_inputs(tracked)
+    validated = validate_inputs(root, manifest['dataset_id'], flows)
     for key, name in OUTPUTS.items():
         if manifest['artifacts'][key]['path'] != str(path.parent/name):
             raise ValueError('random artifact path mismatch')

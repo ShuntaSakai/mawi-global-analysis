@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from .run import run_random_selection, verify_run
+from .sampling import SEED
 from .validation import validate_inputs
 
 
@@ -16,14 +17,11 @@ def main(argv=None):
         p = commands.add_parser(command)
         p.add_argument('--root', type=Path, required=True)
         p.add_argument('--dataset', required=True)
-        p.add_argument('--flows', type=Path, required=command == 'run')
-        p.add_argument('--flow-run', required=True)
-        p.add_argument('--packet-run', required=True)
+        p.add_argument('--flows', type=Path, required=True, help='canonical CSV with an adjacent flow_manifest.json')
         p.add_argument('--json', action='store_true')
         if command == 'run':
             p.add_argument('--run', required=True)
-            p.add_argument('--count', type=int, default=18)
-            p.add_argument('--seed', type=int, default=20260408)
+            p.add_argument('--seed', type=int, default=SEED, help=f'fixed research seed (default: {SEED})')
             p.add_argument('--chunksize', type=int, default=100000)
     p = commands.add_parser('verify')
     p.add_argument('manifest', type=Path)
@@ -33,11 +31,10 @@ def main(argv=None):
     try:
         if args.command == 'run':
             path = run_random_selection(args.root, args.dataset, args.run, args.flows,
-                                        args.flow_run, args.packet_run, count=args.count,
                                         seed=args.seed, chunksize=args.chunksize)
             result = dict(status='success', run_manifest=str(path))
         elif args.command == 'audit-inputs':
-            result = validate_inputs(args.root, args.dataset, args.flows, args.flow_run, args.packet_run)
+            result = validate_inputs(args.root, args.dataset, args.flows)
         else:
             result = verify_run(args.manifest, chunksize=args.chunksize)
     except (ValueError, OSError, KeyError, TypeError, csv.Error, sqlite3.Error) as exc:

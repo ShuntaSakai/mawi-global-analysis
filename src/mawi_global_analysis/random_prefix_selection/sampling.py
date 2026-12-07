@@ -7,17 +7,17 @@ from collections.abc import Iterable
 from ipaddress import IPv4Network
 
 ALGORITHM = 'mawi-random24-sha256-v1'
+SEED = 20260408
+SAMPLE_COUNT = 30
 
 
-def validate_settings(count: int, seed: int) -> None:
-    if type(count) is not int or count < 1:
-        raise ValueError('count must be a positive integer')
-    if type(seed) is not int or not 0 <= seed < 2**64:
-        raise ValueError('seed must be an unsigned 64-bit integer')
+def validate_seed(seed: int) -> None:
+    if type(seed) is not int or seed != SEED:
+        raise ValueError(f'seed must be the fixed research seed {SEED}')
 
 
-def score_prefix(prefix: IPv4Network, seed: int) -> bytes:
-    validate_settings(1, seed)
+def score_prefix(prefix: IPv4Network, seed: int = SEED) -> bytes:
+    validate_seed(seed)
     _require24(prefix)
     return hashlib.sha256(ALGORITHM.encode('ascii') + b'\0' + seed.to_bytes(8, 'big')
                           + prefix.network_address.packed).digest()
@@ -28,8 +28,8 @@ def _require24(prefix: IPv4Network) -> None:
         raise ValueError('candidate must be an IPv4 /24 network')
 
 
-def select_prefixes(candidates: Iterable[IPv4Network], *, count: int, seed: int) -> tuple[IPv4Network, ...]:
-    validate_settings(count, seed)
+def select_prefixes(candidates: Iterable[IPv4Network], *, seed: int = SEED) -> tuple[IPv4Network, ...]:
+    validate_seed(seed)
     # A 2 MiB bitset bounds duplicate detection over the entire IPv4 /24 space.
     seen = bytearray(2**21)
     n = 0
@@ -47,9 +47,9 @@ def select_prefixes(candidates: Iterable[IPv4Network], *, count: int, seed: int)
             n += 1
             yield score_prefix(prefix, seed), address, prefix
 
-    chosen = heapq.nsmallest(count, ranked())
-    if n < count:
-        raise ValueError(f'insufficient eligible candidates: need {count}, found {n}')
+    chosen = heapq.nsmallest(SAMPLE_COUNT, ranked())
+    if n < SAMPLE_COUNT:
+        raise ValueError(f'insufficient observed IPv4 TCP/UDP /24 prefixes: need {SAMPLE_COUNT}, found {n}')
     return tuple(row[2] for row in chosen)
 
 

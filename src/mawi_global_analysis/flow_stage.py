@@ -158,6 +158,23 @@ def _validate_cache_manifest(
             f"unreadable flow manifest: {manifest_path}"
         ) from error
 
+    return _validate_flow_manifest(
+        manifest, manifest_path, input_sha256=input_sha256,
+        fingerprint=fingerprint, flow_config=flow_config,
+    )
+
+
+def _validate_flow_manifest(
+    manifest: Any,
+    manifest_path: Path,
+    *,
+    input_sha256: str,
+    fingerprint: str,
+    flow_config: dict[str, Any],
+) -> int:
+    """Validate an already-read manifest so callers can pin its exact bytes."""
+    if not isinstance(manifest, dict):
+        raise FlowCacheValidationError(f"flow manifest must be a JSON object: {manifest_path}")
     expected = {
         "input_sha256": input_sha256,
         "fingerprint": fingerprint,

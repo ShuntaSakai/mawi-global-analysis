@@ -43,16 +43,23 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
 
 - 選定runは `run_manifest.json` の `status=success`、`dataset_id` 一致、`artifacts.prefixes` /
   `artifacts.flow_prefix_membership` のpathとsha256の記録が必要。`prefixes.csv` は常にsha256を照合する。
-- 選定runのflowキャッシュは調べない（古いflowスキーマで選定したrunも使える）。
+- 選定runのflowキャッシュやPCAPハッシュは照合しない（古いflowスキーマで選定したrunも使える）。
 - 所属は `--run` のフローから src OR dst で再計算し、Prefixごとのフロー数が選定runのnative辺の数と
   一致しなければ停止する（両キャッシュのフロー集合が違うことを意味する）。flow_idの一致は
   `summary.json` の `provenance.selection_run.membership_flow_ids_match` に記録するだけで、停止はしない。
 - 選定runの名前・manifestとledgerのsha256・選定方法は `provenance.selection_run` に記録する。
+- [Random /24](random-prefix-selection.md) はMAWI・CAIDA共通で各30件を選定する。
+  `baseline` と同じcanonical CSVをRandom選定に渡す。1フローしか持たないPrefixも
+  集計・作図され、他の選定方式とPrefixや所属フローが重複し得る。
 
 ```bash
+# DATASET は選定時と同じローカルIDを使う
+RUN=random24-n30-s20260408
+KS_OUTPUT="results/$DATASET/flow-size-ks-$RUN"
 uv run python -m mawi_global_analysis.flow_size_ks aggregate \
-  --root . --dataset 202604081400 --run <基準run名> --selection-run <選定run名> \
-  --output results/202604081400/flow-size-ks-<選定run名>
+  --root "$PWD" --dataset "$DATASET" --run baseline --selection-run "$RUN" \
+  --output "$KS_OUTPUT"
+uv run python -m mawi_global_analysis.flow_size_ks render --input "$KS_OUTPUT"
 ```
 
 - コマンドはリポジトリのルートで実行する（`--input` などの相対パスは現在のディレクトリから解釈される）。
@@ -77,7 +84,7 @@ uv run python -m mawi_global_analysis.flow_size_ks aggregate \
 
 ## 図
 
-- 4列のパネル（32件なら8行）。各パネルにOverall（灰）とPrefix（青）のECDFを
+- 4列のパネル（Randomの30件なら8行）。各パネルにOverall（灰）とPrefix（青）のECDFを
   `matplotlib.axes.Axes.ecdf(weights=度数)` で描く。x軸は対数で全パネル共通。
 - x* の位置に、2本のCDFの差（= D）を赤い縦線で示す。
 - 見出しは「Prefix」「D・x*・n（フロー数）」。順位の番号はIPv4アドレスと紛らわしいので付けない（順位はダッシュボードの表で確認する）。D=0（分布が一致）のときは x* を示さない。並び順は降順、同値はネットワークアドレス順。
@@ -89,7 +96,7 @@ uv run python -m mawi_global_analysis.flow_size_ks aggregate \
   利用できる日本語フォントは `fc-list :lang=ja family` で確認できる。
 - PDFはフォントを埋め込む（`pdf.fonttype=42`）。
 - 散布図 `ks_vs_flow_count` は1 Prefix = 1点で、n と D はパネル見出しと同じ検証済みの値を使う。フローが無いPrefix（D が定義されない）は描かず、`figures.json` の `ks_vs_flow_count_excluded_prefixes` に記録する。D=0 の点は描く。点にPrefix名は付けない（対応はダッシュボードの表で確認する）。x軸は対数で、範囲はデータの最小・最大の1.6倍の余白。
-  図の上端（D>1の空き帯、点と重ならない）に Spearman 順位相関 ρ（同順位は平均順位）と点数を書く。記述統計としてのみ示し、p値は計算しない（選定されたPrefixは無作為標本ではないため）。点が3未満、または n か D が全て同じ値のときは「定義できない」と表示する。値は `figures.json` の `ks_vs_flow_count_spearman` にも記録する。
+  図の上端（D>1の空き帯、点と重ならない）に Spearman 順位相関 ρ（同順位は平均順位）と点数を書く。記述統計としてのみ示し、p値は計算しない（選定方式ごとに観測したPrefix群の記述に用いるため）。点が3未満、または n か D が全て同じ値のときは「定義できない」と表示する。値は `figures.json` の `ks_vs_flow_count_spearman` にも記録する。
 - 作図前に `summary.json` のハッシュを照合し、全PrefixのKS値を度数から再計算して
   `prefix_stats.csv` と一致することを確認する。
 
@@ -103,8 +110,8 @@ KS値–フロー数散布図に重ねる。`--series` を重ねたい順に並�
 uv run python -m mawi_global_analysis.flow_size_ks overlay \
   --series 通信量基準=results/202604081400/flow-size-ks-agurim-ipv4-tcp-udp-v4 \
   --series フロー数基準=results/202604081400/flow-size-ks-canonical-2stage-flow-t1-h0-v4 \
-  --series ランダム/24=results/202604081400/flow-size-ks-random24-s20260408-v4 \
-  --output results/202604081400/flow-size-ks-overlay-v4 \
+  --series ランダム/24=results/202604081400/flow-size-ks-random24-n30-s20260408 \
+  --output results/202604081400/flow-size-ks-overlay-random24-n30-s20260408 \
   --font-file "$(kpsewhich HaranoAjiGothic-Regular.otf)"
 ```
 
@@ -136,5 +143,5 @@ uv run python -m mawi_global_analysis.flow_size_ks overlay \
 
 ## 証拠の範囲
 
-テストは合成fixtureのみで行っている。実データ（202604081400）での実行と結果の確認は
-別途行い、その環境・入力・出力を記録すること。
+合成データでRandom 30件の集計、CDFパネルとPDF・PNG・HTMLの生成を検証した。
+今回の条件でのMAWI・CAIDA実データの集計と結果の確認は別途行う。

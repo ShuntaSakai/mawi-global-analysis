@@ -1,140 +1,232 @@
 import csv
-import importlib
+import hashlib
+from ipaddress import IPv4Network
 import json
 from pathlib import Path
+
 import pytest
-from test_random_prefix_validation import source_runs, compiled_two
+
 from mawi_global_analysis.hashing import sha256_file
+from mawi_global_analysis.random_prefix_selection import run
+from test_random_prefix_validation import canonical, make_canonical, population_rows
 
 
-def api():
-    try: return importlib.import_module('mawi_global_analysis.random_prefix_selection.run')
-    except ModuleNotFoundError: pytest.fail('random run module missing')
+def read_csv(path):
+    with path.open(newline='') as stream:
+        return list(csv.DictReader(stream))
 
 
-def snapshot(root): return {str(p):(sha256_file(p),p.stat().st_mtime_ns) for p in root.rglob('*') if p.is_file()}
+@pytest.mark.parametrize('dataset', ['202604081400', 'caida-20240718-190000-dira'])
+def test_random30_artifacts_and_independent_verify(tmp_path, dataset):
+    flows = make_canonical(tmp_path, dataset, population_rows())
+    path = run.run_random_selection(tmp_path, dataset, 'random', flows, chunksize=7)
+    manifest = json.loads(path.read_text())
+    artifacts = manifest['artifacts']
+    rows = read_csv(path.parent / 'prefixes.csv')
+    selected = {r['prefix'] for r in rows}
+    assert len(rows) == len(selected) == 30
+    assert tuple(rows[0]) == run.PREFIX_COLUMNS
+    assert all(r['analysis_scope'] == 'native' and r['prefix_length'] == '24'
+               and r['normalized_prefix_24'] == r['prefix'] and r['selected_for_analysis'] == 'True'
+               for r in rows)
+    assert [int(row['selection_rank']) for row in rows] == list(range(1, 31))
+    assert all(int(row['observed_flow_count']) == 1 for row in rows)
+    for row in rows:
+        packets = 1 + int(row['prefix'].split('.')[2]) % 3
+        assert int(row['observed_packet_count']) == packets
+        assert int(row['observed_byte_count']) == 60 * packets
+    population = read_csv(path.parent / 'selection_population.csv')
+    assert [r['prefix'] for r in population] == [f'10.0.{i}.0/24' for i in range(40)]
+    ranks = {r['prefix']: r['selection_rank'] for r in rows}
+    assert all(r['selection_rank'] == ranks.get(r['prefix'], '') and
+               r['selected_for_analysis'] == str(r['prefix'] in ranks) for r in population)
+    assert not (path.parent / 'excluded_prefixes.csv').exists()
+    assert manifest['schema_version'] == 'random-prefix-selection-run-v2'
+    assert manifest['dataset_id'] == dataset
+    assert manifest['population']['count'] == 40
+    population_bytes = b''.join(IPv4Network(row['prefix']).network_address.packed for row in population)
+    selected_bytes = b''.join(IPv4Network(row['prefix']).network_address.packed for row in rows)
+    assert manifest['population']['population_sha256'] == hashlib.sha256(
+        b'mawi-random24-set-v1\0' + population_bytes).hexdigest()
+    assert manifest['selection']['sha256'] == hashlib.sha256(
+        b'mawi-random24-selection-v1\0' + selected_bytes).hexdigest()
+    assert manifest['input']['sha256'] == 'a' * 64
+    assert manifest['validated_inputs']['source']['csv_sha256'] == sha256_file(flows)
+    settings = manifest['config']['content']
+    assert (settings['count'], settings['prefix_length'], settings['seed']) == (30, 24, 20260408)
+    assert settings['algorithm_version'] == 1
+    assert settings['replacement'] is settings['exclude_existing_selections'] is False
+    assert settings['traffic_weighting'] is settings['scan_removal'] is False
+    assert settings['minimum_traffic_thresholds'] == []
+    assert set(artifacts) == {'prefixes', 'flow_prefix_membership', 'selection_population', 'selection_config'}
+    for record in artifacts.values():
+        assert sha256_file(Path(record['path'])) == record['sha256']
+    assert manifest['implementation_sha256'] == run.implementation()
+    assert 'git_commit' in manifest
+    assert run.verify_run(path, chunksize=1)['status'] == 'valid'
 
 
-def test_random18_artifacts_exclusion_and_independent_verify(source_runs):
-    root, flows=source_runs; s=api(); before=snapshot(root)
-    path=s.run_random_selection(root,'fixture','random-test',flows,'flow','packet',chunksize=7)
-    manifest=json.loads(path.read_text()); artifacts=manifest['artifacts']
-    with Path(artifacts['prefixes']['path']).open() as f:
-        reader=csv.DictReader(f); names=reader.fieldnames; rows=list(reader)
-    assert len(rows)==18
-    assert names==['prefix','prefix_length','normalized_prefix_24','selected_for_analysis','analysis_scope','selection_rank','observed_flow_count','observed_packet_count','observed_byte_count']
-    assert all(r['prefix'].startswith('172.16.') and r['prefix_length']=='24' and r['analysis_scope']=='native' for r in rows)
-    assert all((r['observed_flow_count'],r['observed_packet_count'],r['observed_byte_count'])==('1','2','120') for r in rows)
-    assert manifest['population']['original_count']==58
-    assert manifest['population']['exclusion_count']==manifest['population']['removed_count']==18
-    assert manifest['population']['eligible_count']==40
-    assert manifest['input']['sha256']==sha256_file(root/'synthetic.pcap')
-    assert s.verify_run(path)['status']=='valid'
-    assert all(snapshot(root)[p]==state for p,state in before.items())
-    with pytest.raises(FileExistsError): s.run_random_selection(root,'fixture','random-test',flows,'flow','packet')
-    again=s.run_random_selection(root,'fixture','random-test-chunk',flows,'flow','packet',chunksize=1)
-    other=json.loads(again.read_text())
-    assert other['selection']==manifest['selection']
-    assert other['artifacts']['prefixes']['sha256']==artifacts['prefixes']['sha256']
+def test_other_selections_are_not_read_or_excluded(canonical):
+    root, flows = canonical
+    before = run.run_random_selection(root, 'fixture', 'before', flows, chunksize=1)
+    # One ledger overlaps the entire possible result. The other cannot be parsed.
+    ledger = (before.parent / 'prefixes.csv').read_bytes()
+    flow_run = before.parent.parent / 'flow'
+    flow_run.mkdir()
+    (flow_run / 'prefixes.csv').write_bytes(ledger)
+    packet_run = before.parent.parent / 'packet'
+    packet_run.mkdir()
+    (packet_run / 'run_manifest.json').write_text('intentionally invalid')
+    after = run.run_random_selection(root, 'fixture', 'after', flows, chunksize=13)
+    previous, current = (json.loads(path.read_text()) for path in (before, after))
+    for key in ('selection', 'population', 'validated_inputs'):
+        assert current[key] == previous[key]
+    for key, entry in current['artifacts'].items():
+        assert entry['sha256'] == previous['artifacts'][key]['sha256']
+    assert (flow_run / 'prefixes.csv').read_bytes() == ledger
+    assert (packet_run / 'run_manifest.json').read_text() == 'intentionally invalid'
 
 
-@pytest.mark.parametrize('damage', ['prefixes','flow_prefix_membership','selection_population','excluded_prefixes','selection_config'])
-def test_tampered_output_rejected(source_runs, damage):
-    root, flows=source_runs;s=api()
-    path=s.run_random_selection(root,'fixture','tamper-'+damage,flows,'flow','packet')
-    m=json.loads(path.read_text()); entry=m['artifacts'][damage]; p=Path(entry['path'])
-    p.write_bytes(p.read_bytes()+b'bad\n')
-    # Even resigning a hash is insufficient: verify reconstructs expected outputs.
-    entry['sha256']=sha256_file(p);path.write_text(json.dumps(m))
-    with pytest.raises(ValueError): s.verify_run(path)
+def test_selection_independent_of_row_order_and_endpoint_frequency(tmp_path):
+    rows = population_rows()
+    same_endpoints = [{**rows[0], 'src_port': 2000 + i} for i in range(45)]
+    results = []
+    for i, data in enumerate((rows, list(reversed(rows)), rows + same_endpoints)):
+        root = tmp_path / str(i)
+        flows = make_canonical(root, 'fixture', data)
+        path = run.run_random_selection(root, 'fixture', 'random', flows, chunksize=i + 1)
+        results.append(json.loads(path.read_text()))
+    assert results[0]['selection'] == results[1]['selection'] == results[2]['selection']
+    assert len({m['population']['population_sha256'] for m in results}) == 1
+    assert results[2]['population']['audit']['included_flows'] == 85
 
 
-def test_failure_before_publication_leaves_no_success(source_runs, monkeypatch):
-    root,flows=source_runs;s=api()
-    def fail(*args,**kwargs): raise ValueError('intentional validation failure')
-    monkeypatch.setattr(s,'_verify_staged',fail)
-    with pytest.raises(ValueError, match='intentional'): s.run_random_selection(root,'fixture','failed',flows,'flow','packet')
-    assert not (root/'results/fixture/failed').exists()
+@pytest.mark.parametrize('damage', ['prefixes', 'flow_prefix_membership', 'selection_population', 'selection_config'])
+def test_tampered_output_rejected(canonical, damage):
+    root, flows = canonical
+    path = run.run_random_selection(root, 'fixture', 'tampered', flows)
+    manifest = json.loads(path.read_text())
+    entry = manifest['artifacts'][damage]
+    artifact = Path(entry['path'])
+    artifact.write_bytes(artifact.read_bytes() + b'bad\n')
+    # Re-signing the file cannot bypass reconstruction.
+    entry['sha256'] = sha256_file(artifact)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='artifact content/hash/count'):
+        run.verify_run(path)
 
 
-def test_existing_directory_and_symlink_refused(source_runs):
-    root,flows=source_runs;s=api();parent=root/'results/fixture'
-    (parent/'empty').mkdir();(parent/'link').symlink_to(parent/'flow', target_is_directory=True)
-    for name in ['empty','link']:
-        with pytest.raises(FileExistsError):s.run_random_selection(root,'fixture',name,flows,'flow','packet')
+@pytest.mark.parametrize('target', ['flows.csv', 'flow_manifest.json'])
+def test_verify_rejects_changes_to_source(canonical, target):
+    root, flows = canonical
+    path = run.run_random_selection(root, 'fixture', 'updated-input', flows)
+    source = flows.with_name(target)
+    source.write_bytes(source.read_bytes() + b'\n')
+    with pytest.raises(ValueError, match='input changed'):
+        run.verify_run(path)
 
 
-def test_shortage_and_wrong_canonical_path_fail_without_success(source_runs,tmp_path):
-    root,flows=source_runs;s=api()
-    with pytest.raises(ValueError,match='insufficient'):
-        s.run_random_selection(root,'fixture','shortage',flows,'flow','packet',count=41)
-    assert not (root/'results/fixture/shortage').exists()
-    copied=tmp_path/'flows.csv';copied.write_bytes(flows.read_bytes())
-    with pytest.raises(ValueError,match='manifest-recorded'):
-        s.run_random_selection(root,'fixture','wrong-path',copied,'flow','packet')
-    assert not (root/'results/fixture/wrong-path').exists()
+def test_verify_pins_csv_even_when_flow_manifest_omits_hash(tmp_path):
+    flows = make_canonical(tmp_path, 'fixture', population_rows(), record_csv_hash=False)
+    path = run.run_random_selection(tmp_path, 'fixture', 'random', flows)
+    flows.write_bytes(flows.read_bytes() + b'\n')
+    with pytest.raises(ValueError, match='input changed'):
+        run.verify_run(path)
 
 
-def test_publication_link_failure_rolls_back_owned_files(source_runs,monkeypatch):
-    from mawi_global_analysis.aguri_two_stage import stage
-    root,flows=source_runs;s=api();real=stage.os.link
-    def fail(src,dst):
-        if Path(dst).name=='run_manifest.json': raise OSError('intentional link failure')
-        return real(src,dst)
-    monkeypatch.setattr(stage.os,'link',fail)
-    with pytest.raises(OSError,match='intentional'):
-        s.run_random_selection(root,'fixture','link-failed',flows,'flow','packet')
-    assert not (root/'results/fixture/link-failed').exists()
+def test_failure_before_publication_leaves_no_success(canonical, monkeypatch):
+    root, flows = canonical
+
+    def fail(*args, **kwargs):
+        raise ValueError('intentional validation failure')
+
+    monkeypatch.setattr(run, '_verify_staged', fail)
+    with pytest.raises(ValueError, match='intentional'):
+        run.run_random_selection(root, 'fixture', 'failed', flows)
+    assert not (root / 'results/fixture/failed').exists()
 
 
-def test_concurrent_destination_is_never_replaced(source_runs,monkeypatch):
-    root,flows=source_runs;s=api();real=s.publish;destination=root/'results/fixture/concurrent'
-    def race(work,output,completion):
-        destination.mkdir();(destination/'owner').write_text('another writer')
-        return real(work,output,completion)
-    monkeypatch.setattr(s,'publish',race)
-    with pytest.raises(FileExistsError):s.run_random_selection(root,'fixture','concurrent',flows,'flow','packet')
-    assert (destination/'owner').read_text()=='another writer'
-    assert not (destination/'run_manifest.json').exists()
+def test_existing_run_directory_and_symlink_refused(canonical):
+    root, flows = canonical
+    existing = run.run_random_selection(root, 'fixture', 'exists', flows)
+    before = {p: sha256_file(p) for p in existing.parent.iterdir()}
+    parent = existing.parent.parent
+    (parent / 'empty').mkdir()
+    (parent / 'link').symlink_to(existing.parent, target_is_directory=True)
+    for name in ('exists', 'empty', 'link'):
+        with pytest.raises(FileExistsError):
+            run.run_random_selection(root, 'fixture', name, flows)
+    assert {p: sha256_file(p) for p in existing.parent.iterdir()} == before
 
 
-def test_input_mutation_after_staged_validation_prevents_publication(source_runs,monkeypatch):
-    root,flows=source_runs;s=api();real=s._verify_staged;original=flows.read_bytes()
-    def change_after_check(*args,**kwargs):
-        real(*args,**kwargs)
-        flows.write_bytes(original+b'\n')
-    monkeypatch.setattr(s,'_verify_staged',change_after_check)
-    try:
-        with pytest.raises(ValueError,match='input changed'):
-            s.run_random_selection(root,'fixture','changed-input',flows,'flow','packet')
-        assert not (root/'results/fixture/changed-input').exists()
-    finally:
-        # This fixture is owned by the test, never a repository data artifact.
-        flows.write_bytes(original)
+def test_shortage_fails_without_success(tmp_path):
+    flows = make_canonical(tmp_path, 'fixture', population_rows(29))
+    with pytest.raises(ValueError, match='need 30, found 29'):
+        run.run_random_selection(tmp_path, 'fixture', 'shortage', flows)
+    assert not (tmp_path / 'results/fixture/shortage').exists()
 
 
-def test_verify_rejects_incomplete_status_and_altered_seed(source_runs):
-    root,flows=source_runs;s=api()
-    path=s.run_random_selection(root,'fixture','bad-manifest',flows,'flow','packet')
-    m=json.loads(path.read_text());m['status']='running';path.write_text(json.dumps(m))
-    with pytest.raises(ValueError,match='schema/status'):s.verify_run(path)
-    m['status']='success';m['selection']['seed']=9;path.write_text(json.dumps(m))
-    with pytest.raises(ValueError):s.verify_run(path)
+def test_publication_link_failure_rolls_back_owned_files(canonical, monkeypatch):
+    root, flows = canonical
+    link = run.os.link
+
+    def fail(src, dst):
+        if Path(dst).name == 'run_manifest.json':
+            assert (Path(dst).parent / 'selection_population.csv').is_file()
+            raise OSError('intentional link failure')
+        return link(src, dst)
+
+    monkeypatch.setattr(run.os, 'link', fail)
+    with pytest.raises(OSError, match='intentional'):
+        run.run_random_selection(root, 'fixture', 'link-failed', flows)
+    assert not (root / 'results/fixture/link-failed').exists()
 
 
-def test_cache_mutation_immediately_after_lineage_check_is_not_rebaselined(source_runs,monkeypatch):
-    from mawi_global_analysis.random_prefix_selection import validation
-    root,flows=source_runs;s=api();real=validation.inspect_lineage;changed=[]
-    def corrupt_after_check(info,*args,**kwargs):
-        result=real(info,*args,**kwargs)
-        if info.manifest['selection']['basis']=='flow':
-            p=Path(result['cache_manifest_path']).parent/'stage1.agw'
-            original=p.read_bytes();changed.append((p,original));p.write_bytes(original+b'corrupt')
-        return result
-    monkeypatch.setattr(validation,'inspect_lineage',corrupt_after_check)
-    try:
-        with pytest.raises(ValueError,match='changed|checksum'):
-            s.run_random_selection(root,'fixture','cache-changed',flows,'flow','packet')
-        assert not (root/'results/fixture/cache-changed').exists()
-    finally:
-        for p,original in changed:p.write_bytes(original)
+def test_concurrent_destination_is_never_replaced(canonical, monkeypatch):
+    root, flows = canonical
+    publish = run.publish
+    destination = root / 'results/fixture/concurrent'
+
+    def race(work, output, completion):
+        destination.mkdir()
+        (destination / 'owner').write_text('another writer')
+        return publish(work, output, completion)
+
+    monkeypatch.setattr(run, 'publish', race)
+    with pytest.raises(FileExistsError):
+        run.run_random_selection(root, 'fixture', 'concurrent', flows)
+    assert (destination / 'owner').read_text() == 'another writer'
+    assert not (destination / 'run_manifest.json').exists()
+
+
+@pytest.mark.parametrize('target', ['flows.csv', 'flow_manifest.json'])
+def test_input_mutation_after_staged_validation_prevents_publication(canonical, monkeypatch, target):
+    root, flows = canonical
+    verify_staged = run._verify_staged
+    source = flows.with_name(target)
+
+    def change_after_check(*args, **kwargs):
+        verify_staged(*args, **kwargs)
+        source.write_bytes(source.read_bytes() + b'\n')
+
+    monkeypatch.setattr(run, '_verify_staged', change_after_check)
+    with pytest.raises(ValueError, match='input changed'):
+        run.run_random_selection(root, 'fixture', 'changed-input', flows)
+    assert not (root / 'results/fixture/changed-input').exists()
+
+
+@pytest.mark.parametrize('change,error', [
+    ({'schema_version': 'random-prefix-selection-run-v1'}, 'schema/status'),
+    ({'status': 'running'}, 'schema/status'),
+    ({'selection': {'count': 18, 'seed': 20260408}}, 'selection differs'),
+    ({'selection': {'count': 30, 'seed': 9}}, 'selection differs'),
+    ({'population': {'count': 999}}, 'population differs'),
+])
+def test_verify_rejects_incompatible_or_altered_manifest(canonical, change, error):
+    root, flows = canonical
+    path = run.run_random_selection(root, 'fixture', 'bad-manifest', flows)
+    manifest = json.loads(path.read_text())
+    manifest.update(change)
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=error):
+        run.verify_run(path)

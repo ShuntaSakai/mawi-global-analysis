@@ -1,13 +1,13 @@
 # MAWI Global Analysis
 
-MAWI のパケットキャプチャを対象に、フロー、プレフィックス、および
+バックボーンのパケットキャプチャを対象に、フロー、プレフィックス、および
 scan-like な観測パターンを再現可能に分析するためのリポジトリです。
 Prefix 選定器の入力は IPv4 TCP/UDP に限定します。
 
 ## 処理の流れ
 
 ```text
-MAWI raw data
+raw packet captures
   -> 再利用可能な flow / Aguri cache
   -> 実験ごとの結果と provenance
   -> Notebook による集計・可視化
@@ -63,15 +63,31 @@ AI エージェント向けの参照順と研究契約は [docs/agent/](docs/age
 | PCAP BPF | Aguri3 が `-f 'ip and (tcp or udp)'` で捕捉パケットを選別 | [Pipeline と scan を含む実行手順](docs/guide/real-data-execution-runbook.md) |
 | 直接 Prime | IPv4 TCP/UDP の双方向 canonical flow から変換した record | [選定](docs/guide/agurim-prime.md)・[packet／byte／flow 比較](docs/guide/rls-weight-comparison-dashboard.md) |
 | Two-stage | 同じ canonical record を Aguri3 に渡し、残余カウンタを Agurim に引き継ぐ | [選定・packet／byte／flow 比較](docs/guide/aguri-two-stage.md) |
+| Random /24 | canonical IPv4 TCP/UDP の両端点で観測した全 /24 | [MAWI・CAIDA共通の選定・検証手順](docs/guide/random-prefix-selection.md) |
 
 各経路は `prefixes.csv`、`flow_prefix_membership.csv`、`run_manifest.json` を出力します。
 選定済み台帳を使う別リポジトリの全 IPv4 プロトコル集計については
 [研究契約](docs/agent/research-contract.md#artifact-boundaries-and-reproducibility)を参照してください。
 
+### Random /24
+
+通信量基準・フロー数基準と比較するため、データセットごとに観測済みの全 /24 から
+30件を非復元抽出します。他方式の選定結果や通信量は抽出に使いません。
+1フローだけの /24 も候補となり、方式間でPrefixや所属フローが重複し得ます。
+固定Seed `20260408` のSHA-256順位付けで、同じ母集団から同じ選定結果を再現できます。
+
+```bash
+# DATASET はローカルID、FLOWS は保存済み canonical flows.csv のパス
+uv run python -m mawi_global_analysis.random_prefix_selection run \
+  --root "$PWD" --dataset "$DATASET" --flows "$FLOWS" \
+  --seed 20260408 --chunksize 100000 --run random24-n30-s20260408
+```
+
 ## フローサイズ分布とKS値
 
 baseline runの各native PrefixとOverall IPv4のフローサイズ分布を比較し、KS値つきの論文用の図
 （4種類の並び順）と切り替え用ダッシュボードを作れます。
+Random選定は `aggregate --selection-run random24-n30-s20260408` で接続できます。
 [フローサイズKSガイド](docs/guide/flow-size-ks.md)を参照してください。
 
 ## プレフィックス分布ダッシュボード

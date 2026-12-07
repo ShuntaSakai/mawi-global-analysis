@@ -1,15 +1,13 @@
-"""Read-only strict Flow18/Packet15 lineage binding; never repairs sources."""
+"""Read-only validation and provenance for the canonical CSV and its manifest."""
 from __future__ import annotations
 
-from pathlib import Path
+import hashlib
 import json
+from pathlib import Path
 
-from mawi_global_analysis.aguri_two_stage.validation import inspect_lineage
-from mawi_global_analysis.agurim_prime.stage import _source
-from mawi_global_analysis.flow_length import inspect_run
-from mawi_global_analysis.hashing import sha256_file
-from mawi_global_analysis.normalized24.analysis import _input_hashes
-from .population import load_selected_prefixes
+from mawi_global_analysis.config import FlowConfig
+from mawi_global_analysis.flow_stage import FLOW_SCHEMA_VERSION, _validate_cached_flows, _validate_flow_manifest
+from mawi_global_analysis.hashing import flow_fingerprint, flow_generation_config, sha256_file
 
 
 def check_name(value: str) -> None:
@@ -23,75 +21,44 @@ def recheck_inputs(tracked: dict[str, str]) -> None:
             raise ValueError(f'input changed during processing: {path}')
 
 
-def _bind(tracked: dict[str, str], path: Path, expected: str) -> None:
-    path = str(path.resolve())
-    if path in tracked and tracked[path] != expected:
-        raise ValueError(f'conflicting input checksum bindings: {path}')
-    tracked[path] = expected
-
-
-def _snapshot_lineage(info, root: Path, tracked: dict[str, str]) -> None:
-    """Pin expected bytes BEFORE the inspector reads them; never rebaseline."""
-    path = Path(info.manifest['cache']['aguri_two_stage']['manifest_path'])
-    if not path.is_absolute():
-        path = root/path
-    _bind(tracked, path, sha256_file(path))
-    cache = json.loads(path.read_text(encoding='utf-8'))
-    for entry in cache['artifacts'].values():
-        name = entry['name']
-        check_name(name)
-        _bind(tracked, path.parent/name, entry['sha256'])
-    build = cache['identity']['build']
-    manifest = Path(build['build_manifest_path'])
-    _bind(tracked, manifest, build['build_manifest_sha256'])
-    for name, digest in build['source_sha256'].items():
-        check_name(name)
-        _bind(tracked, manifest.parent/'src'/name, digest)
-    for name, digest in build['executable_sha256'].items():
-        check_name(name)
-        _bind(tracked, manifest.parent/name, digest)
-    recheck_inputs(tracked)
-
-
-def validate_inputs(root: Path, dataset_id: str, flows: Path | None,
-                    flow_run: str, packet_run: str) -> dict:
+def validate_inputs(root: Path, dataset_id: str, flows: Path) -> dict:
+    check_name(dataset_id)
     root = Path(root).expanduser().resolve()
-    for name in (dataset_id, flow_run, packet_run):
-        check_name(name)
-    runs, tracked, common = {}, {}, None
-    source = None
-    for mode, name, count in (('flow', flow_run, 18), ('packet', packet_run, 15)):
-        try:
-            info = inspect_run(root, dataset_id, name, raw_only=True)
-            inputs = _input_hashes(info, root)
-            # Mandatory byte bindings for the new two-stage source schema.
-            for key in ('flows', 'prefixes', 'flow_prefix_membership'):
-                if info.entries[key].get('sha256') != inputs[key]['sha256']:
-                    raise ValueError(f'{key}: missing or mismatching source artifact hash')
-            selected = load_selected_prefixes(info.paths['prefixes'], count)
-            for entry in inputs.values():
-                _bind(tracked, Path(entry['path']), entry['sha256'])
-            _snapshot_lineage(info, root, tracked)
-            lineage = inspect_lineage(info, root, inputs)
-            recheck_inputs(tracked)
-            identity = lineage['identity']
-            if identity['basis'] != mode or lineage['identity']['settings']['threshold'] != 1 or identity['settings']['heuristics'] != 0:
-                raise ValueError('expected matching flow/packet basis, threshold=1, heuristics=0')
-            contract = {k: identity[k] for k in ('input', 'build', 'settings', 'converter_version', 'wire_version', 'implementation_sha256')}
-            if common is None:
-                common = contract
-                source, _, _ = _source(info.paths['flows'].resolve())
-            elif common != contract:
-                raise ValueError('Flow and Packet common input/settings/build identity mismatch')
-            runs[mode] = dict(run_name=name, selected_prefixes=list(map(str, selected)),
-                              selected_count=count, inputs=inputs, lineage=lineage)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            raise ValueError(f'{mode}/{name}: {exc}') from exc
-    if flows is not None and Path(flows).expanduser().resolve() != Path(source['path']).resolve():
-        raise ValueError('--flows must be the manifest-recorded common canonical CSV')
+    flows = Path(flows).expanduser().resolve()
+    manifest_path = flows.with_name('flow_manifest.json').resolve()
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes)
+    if not isinstance(manifest, dict):
+        raise ValueError('flow manifest must be a JSON object')
+    if 'dataset_id' in manifest and manifest['dataset_id'] != dataset_id:
+        raise ValueError('canonical flow manifest dataset mismatch')
+    capture = manifest.get('input_sha256')
+    if (not isinstance(capture, str) or len(capture) != 64
+            or any(c not in '0123456789abcdef' for c in capture)):
+        raise ValueError('invalid canonical input capture checksum')
+    try:
+        flow = FlowConfig.model_validate(manifest.get('flow_config'))
+    except ValueError as exc:
+        raise ValueError(f'invalid canonical flow_config: {exc}') from exc
+    settings = flow_generation_config(flow)
+    fingerprint = flow_fingerprint(capture, flow, FLOW_SCHEMA_VERSION)
+    count = _validate_flow_manifest(manifest, manifest_path, input_sha256=capture,
+                                    fingerprint=fingerprint, flow_config=settings)
+
+    csv_hash = sha256_file(flows)
+    has_recorded_hash = 'flows_sha256' in manifest
+    if has_recorded_hash and manifest['flows_sha256'] != csv_hash:
+        raise ValueError('canonical flow checksum mismatch')
+    tracked = {str(flows): csv_hash, str(manifest_path): hashlib.sha256(manifest_bytes).hexdigest()}
+    _validate_cached_flows(flows, count)
     recheck_inputs(tracked)
+    source = dict(path=str(flows), csv_sha256=csv_hash, manifest_path=str(manifest_path),
+                  manifest_sha256=tracked[str(manifest_path)], flow_fingerprint=fingerprint,
+                  row_count=count, capture_sha256=capture, schema_version=FLOW_SCHEMA_VERSION,
+                  flow_config=settings, flow_key='bidirectional 5-tuple',
+                  endpoint_orientation='first observed packet',
+                  skipped_packet_counts=manifest['skipped_packet_counts'])
     return dict(status='valid', dataset_id=dataset_id, root=str(root), source=source,
-                runs=runs, tracked_inputs=tracked,
-                input_identity=dict(common_canonical_verified=True, source_lineage_verified=True,
-                                    pcap_bytes_verified=False,
-                                    observation_point_and_window='not independently verified; confirm original capture on lab PC'))
+                tracked_inputs=tracked,
+                input_identity=dict(csv_hash_verified_against_flow_manifest=has_recorded_hash,
+                                    pcap_bytes_verified=False))

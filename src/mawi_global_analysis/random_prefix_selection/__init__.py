@@ -1,1 +1,1 @@
-"""Conditional observed-/24 control selection, independent of Aguri selection."""
+"""Random /24 selection from observed canonical IPv4 TCP/UDP endpoints."""

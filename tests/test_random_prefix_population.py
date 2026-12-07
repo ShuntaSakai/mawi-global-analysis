@@ -27,28 +27,6 @@ def write_flows(path, rows):
     return path
 
 
-@pytest.mark.parametrize('length', range(24, 33))
-def test_parent24_contains_native(length):
-    native = ipaddress.ip_network(f'192.0.2.128/{length}', strict=False)
-    assert str(api().parent24(str(native))) == '192.0.2.0/24'
-
-
-@pytest.mark.parametrize('prefix', ['192.0.2.1/24', '192.0.0.0/23', '::/128', 'bad'])
-def test_parent_rejects_invalid_or_noncanonical(prefix):
-    with pytest.raises(ValueError): api().parent24(prefix)
-
-
-def test_selected_only_and_strict_flags_counts_duplicates(tmp_path):
-    p = tmp_path/'prefixes.csv'
-    p.write_text('prefix,selected_for_analysis\n192.0.2.128/25,True\n198.51.100.0/24,False\n')
-    assert list(map(str, api().load_selected_prefixes(p, 1))) == ['192.0.2.128/25']
-    for text in [p.read_text().replace('True', 'maybe'), p.read_text()+ '192.0.2.128/25,True\n']:
-        p.write_text(text)
-        with pytest.raises(ValueError): api().load_selected_prefixes(p, 1)
-    p.write_text('prefix,selected_for_analysis\n192.0.2.0/24,True\n')
-    with pytest.raises(ValueError, match='count'): api().load_selected_prefixes(p, 18)
-
-
 def test_both_endpoints_deduplicated_ipv4_tcp_udp_only(tmp_path):
     p = write_flows(tmp_path/'flows.csv', [
         dict(src_ip='192.0.2.1', dst_ip='198.51.100.1'),
@@ -61,7 +39,6 @@ def test_both_endpoints_deduplicated_ipv4_tcp_udp_only(tmp_path):
         assert list(api().iter_population(db)) == [ipaddress.ip_network('192.0.2.0/24'), ipaddress.ip_network('198.51.100.0/24')]
         assert audit['input_rows'] == 4 and audit['included_flows'] == 2
     assert str(api().address24('192.0.2.255')) == '192.0.2.0/24'
-    assert api().exclusion_set(['192.0.2.128/25'], ['192.0.2.1/32', '198.51.100.0/24']) == (ipaddress.ip_network('192.0.2.0/24'), ipaddress.ip_network('198.51.100.0/24'))
 
 
 @pytest.mark.parametrize('change', [dict(flow_id='0'), dict(src_ip='bad'), dict(byte_count=121), dict(packet_count=0)])

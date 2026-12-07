@@ -54,9 +54,8 @@ For canonical-input **Aguri3→Agurim two-stage** packet/byte/flow experiments, 
 keeps the legacy RLS and fixed packet quickmerge, exact residual wire and immutable
 new runs; it does not replace the direct-prime or legacy conditions.
 
-For the conditional observed-/24 Random control excluding selected Flow18 and
-Packet15 parent /24s, read [the Random selection guide](../guide/random-prefix-selection.md).
-It is independent of existing selectors and requires strict saved two-stage lineage.
+For the dataset-independent 30-of-observed-/24 Random selection from saved
+canonical flows, read [the Random selection guide](../guide/random-prefix-selection.md).
 
 For the per-native-prefix flow-size ECDF versus Overall IPv4 with exact KS,
 paper figures and the sort-switching dashboard, read [the flow-size KS guide](../guide/flow-size-ks.md).

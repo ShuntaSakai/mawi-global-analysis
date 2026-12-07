@@ -708,3 +708,81 @@ def test_log_ticks_label_a_narrow_range(low, high, expected):
                               r'$\mathdefault{2\times10^{6}}$']
     finally:
         plt.close(figure)
+
+
+def test_random30_export_and_render_through_cli(tmp_path, font):
+    """Connect an actual Random selector run to the existing KS commands."""
+    from mawi_global_analysis.flow_size_ks.cli import main as ks_cli
+    from mawi_global_analysis.flow_size_ks.figure import build_figure, load_bundle
+    from mawi_global_analysis.random_prefix_selection.run import run_random_selection
+    from test_random_prefix_validation import make_canonical, population_rows
+    import matplotlib.pyplot as plt
+
+    dataset = 'caida-20240718-190000-dira'
+    rows = population_rows()
+    flows = make_canonical(tmp_path, dataset, rows)
+    flow_manifest = json.loads(flows.with_name('flow_manifest.json').read_text())
+    baseline = tmp_path / 'results' / dataset / 'baseline'
+    baseline.mkdir(parents=True)
+    config_path = ROOT / 'configs/baseline.yaml'
+    text = config_path.read_text()
+    ledger = build_corrected_prefix_ledger(
+        pd.DataFrame({'src_prefix': ['10.0.0.1/32'], 'dst_prefix': ['*']}), load_config(config_path))
+    membership = build_membership(pd.read_csv(flows), ledger)
+    artifacts = {'flows': dict(path=str(flows), row_count=len(rows), sha256=sha256_file(flows))}
+    for key, frame in [('prefixes', ledger), ('flow_prefix_membership', membership)]:
+        path = baseline / f'{key}.csv'
+        frame.to_csv(path, index=False)
+        artifacts[key] = dict(path=str(path), row_count=len(frame), sha256=sha256_file(path))
+    (baseline / 'run_manifest.json').write_text(json.dumps(dict(
+        dataset_id=dataset, status='success', input={'sha256': flow_manifest['input_sha256']},
+        config={'text': text, 'hash': hashlib.sha256(text.encode()).hexdigest()}, artifacts=artifacts)))
+
+    name = 'random24-n30-s20260408'
+    random_manifest = run_random_selection(tmp_path, dataset, name, flows, chunksize=7)
+    ledger = pd.read_csv(random_manifest.parent / 'prefixes.csv')
+    output = tmp_path / 'ks'
+    assert ks_cli(['aggregate', '--root', str(tmp_path), '--dataset', dataset, '--run', 'baseline',
+                   '--selection-run', name, '--output', str(output), '--chunksize', '9']) == 0
+    assert {p.name for p in output.iterdir()} == {'frequencies.csv', 'prefix_stats.csv', 'summary.json'}
+    summary = json.loads((output / 'summary.json').read_text())
+    assert summary['provenance']['selection_run']['schema_version'] == 'random-prefix-selection-run-v2'
+    assert summary['provenance']['selection_run']['membership_flow_counts_match']
+    assert summary['provenance']['selection_run']['membership_flow_ids_match']
+    data = load_bundle(output)
+    assert data.overall == {1: 14, 2: 13, 3: 13}
+    assert len(data.prefixes) == 30
+    ledger = ledger.set_index('prefix')
+    for record in data.prefixes:
+        counts = ledger.loc[record.prefix]
+        assert (record.flow_count, record.packet_count_total, record.byte_count_total) == (
+            counts.observed_flow_count, counts.observed_packet_count, counts.observed_byte_count)
+        assert record.frequencies == {record.packet_count_total: 1}
+        expected = metrics.ks_exact(data.overall, record.frequencies)
+        assert (record.ks_distance, record.x_star) == (expected.distance, expected.x_star)
+
+    figure, ordered, axes = build_figure(data, 'ks', font)
+    try:
+        assert len(axes) == len(ordered) == 30
+        for ax, record in zip(axes, ordered):
+            assert ax.get_title(loc='left').startswith(f'{record.prefix}\n')
+            steps = [line for line in ax.get_lines() if line.get_drawstyle() == 'steps-post']
+            assert len(steps) == 2
+            for line, table in zip(steps, (data.overall, record.frequencies)):
+                xs, ys = line.get_xdata(), line.get_ydata()
+                for size in table:
+                    exact = sum(n for s, n in table.items() if s <= size) / sum(table.values())
+                    assert ys[np.flatnonzero(xs == size)[-1]] == pytest.approx(exact)
+    finally:
+        plt.close(figure)
+    assert ks_cli(['render', '--input', str(output), '--font', font, '--dpi', '100']) == 0
+    figures = output / 'figures'
+    info = json.loads((figures / 'figures.json').read_text())
+    assert set(info['files']) == {'ks', 'packets', 'bytes', 'flows', 'ks_vs_flow_count'}
+    for files in info['files'].values():
+        assert set(files) == {'pdf', 'png'}
+        for file in files.values():
+            assert sha256_file(figures / file['name']) == file['sha256']
+    assert not info['ks_vs_flow_count_excluded_prefixes']
+    html = (figures / 'dashboard.html').read_text()
+    assert all(record.prefix in html for record in data.prefixes)

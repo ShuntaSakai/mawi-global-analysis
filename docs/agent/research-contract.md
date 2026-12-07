@@ -159,26 +159,27 @@ records without relaxing the direct-prime comparator. See
 [the two-stage guide](../guide/aguri-two-stage.md) for unavoidable old-wire and
 scheduling differences, immutable contracts and evidence limits.
 
-## Conditional Random /24 control selection
+## Random /24 control selection
 
-Random controls are drawn from the observed canonical IPv4 TCP/UDP source OR
-destination /24 set, excluding the deduplicated union of containing /24s of
-**selected** native prefixes from the fixed successful Flow18 and Packet15
-canonical two-stage runs. Unselected Aguri candidates are not exclusions. There
-are no traffic minimums or scan removals. The independent selector validates
-counts, flags and common canonical/capture lineage and stops on disagreement.
-Versioned SHA-256 ranks with seed 20260408 select 18 /24s without replacement;
-input order and chunking do not affect selection. No post-result seed search.
+For each dataset, take the set of /24 networks containing either endpoint of a
+saved canonical IPv4 TCP/UDP flow. Use every observed /24 with equal treatment,
+no traffic minimum, no traffic-based weighting, and no scan removal. Other
+selection runs are independent and may share prefixes and flows with this
+group. IPv4 /24s with one observed flow are eligible.
 
-Flow18/Packet15/Random18 counts and native /24-/32 versus fixed /24 granularity
-remain comparison limitations. Parent-/24 exclusion does not imply disjoint
-flow populations. Canonical byte totals use original frame lengths
-(`flows-v4`), the protocol repository's original-frame definition; runs built
-on `flows-v3` used captured lengths and differ on truncated packets. Apply
-common downstream protocol counters, the same PCAP/window and src OR dst to all
-three groups, including non-TCP/UDP IPv4 without scan removal. Candidate scope
-remains TCP/UDP. See [the Random guide](../guide/random-prefix-selection.md) for
-hash encodings, provenance boundaries, synthetic evidence and lab commands.
+SHA-256 rank version 1 with seed 20260408 selects exactly 30 distinct /24s
+without replacement. Stop if the population is smaller than 30. The member
+set and ranks depend on the population, independent of input order, chunking
+and observation frequency. The same rules apply across capture datasets.
+The Random run manifest schema v2 records this condition and its canonical
+input, membership, and selection provenance.
+
+Native /24-/32 selections and fixed /24 controls can differ in length, count,
+and sample size. For KS comparisons, use the baseline run's canonical CSV for
+Random selection and use the same Overall for each mode. For protocol
+composition, use a common PCAP and observation window with native src OR dst
+membership and all IPv4 protocols; candidate scope remains TCP/UDP. See
+[the Random guide](../guide/random-prefix-selection.md).
 
 ## Flow-size KS versus Overall (native prefixes)
 

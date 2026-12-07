@@ -11,46 +11,9 @@ from collections.abc import Iterator
 from mawi_global_analysis.flow_stage import FLOW_COLUMNS
 
 
-def parent24(prefix: str) -> ipaddress.IPv4Network:
-    network = ipaddress.ip_network(prefix, strict=True)
-    if network.version != 4 or network.prefixlen < 24 or str(network) != prefix:
-        raise ValueError(f'expected canonical IPv4 /24-/32: {prefix!r}')
-    return ipaddress.IPv4Network((int(network.network_address) & 0xffffff00, 24))
-
-
 def address24(address: str) -> ipaddress.IPv4Network:
     ip = ipaddress.IPv4Address(address)
     return ipaddress.IPv4Network((int(ip) & 0xffffff00, 24))
-
-
-def load_selected_prefixes(path: Path, expected_count: int) -> tuple[ipaddress.IPv4Network, ...]:
-    selected, seen = [], set()
-    with Path(path).open(encoding='utf-8', newline='') as stream:
-        reader = csv.DictReader(stream, strict=True)
-        columns = reader.fieldnames or []
-        if len(set(columns)) != len(columns) or not {'prefix', 'selected_for_analysis'}.issubset(columns):
-            raise ValueError('prefix ledger missing or duplicate columns')
-        for row in reader:
-            if None in row or any(v is None for v in row.values()):
-                raise ValueError('malformed prefix ledger row')
-            flag = row['selected_for_analysis']
-            if flag not in ('True', 'False', 'true', 'false', '1', '0'):
-                raise ValueError(f'invalid selected_for_analysis: {flag!r}')
-            if row['prefix'] in seen:
-                raise ValueError('duplicate prefix ledger row')
-            seen.add(row['prefix'])
-            if flag in ('True', 'true', '1'):
-                parent24(row['prefix'])
-                if 'analysis_scope' in row and row['analysis_scope'] != 'native':
-                    raise ValueError('selected prefix must have native scope')
-                selected.append(ipaddress.IPv4Network(row['prefix']))
-    if len(selected) != expected_count:
-        raise ValueError(f'selected count mismatch: expected {expected_count}, found {len(selected)}')
-    return tuple(selected)
-
-
-def exclusion_set(flow: list[str], packet: list[str]) -> tuple[ipaddress.IPv4Network, ...]:
-    return tuple(sorted({parent24(str(p)) for p in (*flow, *packet)}, key=lambda p: int(p.network_address)))
 
 
 def integer(value: str, label: str, minimum: int = 0, maximum: int | None = None) -> int:
