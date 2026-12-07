@@ -193,3 +193,16 @@ KS is the exact descriptive `max |F_Overall - F_Prefix|` over the union support
 with integer arithmetic; `x*` is the smallest arg max; no p-value is reported.
 Rendering reads only the exported bundle, rechecks its hashes and recomputes
 every KS before drawing. See [the flow-size KS guide](../guide/flow-size-ks.md).
+
+## Port composition (native prefixes)
+
+Per-prefix (protocol, service port) composition uses exactly the KS flows,
+Overall and native `src_ip OR dst_ip` membership by driving the KS aggregation
+in the same pass; per-prefix flow, packet and byte totals must equal the KS
+population (and a given KS bundle, whose run and selection run must match).
+One service port per flow is chosen only from its two ports by the configurable
+rule in `configs/port-composition.yaml` (equal; exactly one preferred port when
+neither port is in the first tier; lower tier; smaller port), recorded with its
+text hash. `prefix_role` is internal, symmetric, server or client from that port
+and endpoint membership; it is a port-rule label, not an observed role. TCP SYN
+counts use only `initial_syn_receiver_*`. See [the port composition guide](../guide/port-composition.md).

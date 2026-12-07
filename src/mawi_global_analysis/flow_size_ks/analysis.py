@@ -41,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 from mawi_global_analysis.flow_length import Inspection, _bools, _chunks, _integers, inspect_run
+from mawi_global_analysis.flow_stage import FLOW_COLUMNS
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.membership import MEMBERSHIP_COLUMNS
 
@@ -87,6 +88,25 @@ class PrefixResult:
     prefix_length: int
     population: Population
     ks: KsResult | None  # None only for an empty population
+
+
+@dataclass
+class FlowBatch:
+    """One chunk of IPv4 flows exactly as the KS populations see them.
+
+    ``frame`` holds the IPv4 rows (index reset) with :data:`FLOW_USE` and any
+    requested extra columns as strings; the arrays are aligned with it.
+    ``src_in``/``dst_in`` give per selected prefix whether each endpoint lies
+    in it; a flow belongs to the prefix iff ``src_in | dst_in``.
+    """
+
+    frame: pd.DataFrame
+    src: np.ndarray
+    dst: np.ndarray
+    packets: np.ndarray
+    byte_counts: np.ndarray
+    src_in: dict[str, np.ndarray]
+    dst_in: dict[str, np.ndarray]
 
 
 @dataclass
@@ -266,10 +286,21 @@ def _membership_check(info: Inspection, selected: list[str], size: int,
 def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 500_000,
                 verify_content_hashes: bool = True,
                 progress: Callable[[str, int], None] | None = None,
-                selection_run: str | None = None) -> AnalysisResult:
-    """Validate the saved run and return exact frequencies and KS per native prefix."""
+                selection_run: str | None = None, extra_columns: tuple[str, ...] = (),
+                on_chunk: Callable[[FlowBatch], None] | None = None) -> AnalysisResult:
+    """Validate the saved run and return exact frequencies and KS per native prefix.
+
+    ``on_chunk`` receives every IPv4 chunk (:class:`FlowBatch`) with the same
+    rows and prefix membership used for the KS populations, so other
+    aggregations share this flow definition and validation. Its results are
+    only trustworthy once this function returns without error.
+    """
     if type(chunksize) is not int or chunksize < 1:
         raise ValueError('chunksize must be a positive integer')
+    unknown = [c for c in extra_columns if c not in FLOW_COLUMNS]
+    if unknown:
+        raise ValueError(f'unknown flow column: {unknown[0]}')
+    columns = FLOW_USE + tuple(dict.fromkeys(c for c in extra_columns if c not in FLOW_USE))
     root = Path(root).expanduser().resolve()
     tracked = _input_paths(root, dataset_id, run_name)
     before = _file_state({k: v for k, v in tracked.items() if v.is_file()})
@@ -298,7 +329,7 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
     populations = {prefix: Population() for prefix in selected}
     recomputed = {prefix: [0, 0] for prefix in selected}
     ipv6_flows = 0
-    for chunk in _chunks(info, 'flows', FLOW_USE, chunksize, progress):
+    for chunk in _chunks(info, 'flows', columns, chunksize, progress):
         if chunk.flow_id.eq('').any():
             raise ValueError('flows: empty flow_id')
         version = _integers(chunk.ip_version, 'flows.ip_version')
@@ -319,12 +350,18 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
         bytes4 = byte_counts.to_numpy(np.int64)[v4]
         ids4 = chunk.flow_id[v4].reset_index(drop=True)
         overall.add(packets4, bytes4)
+        src_in, dst_in = {}, {}
         for prefix, low, high in zip(selected, lows, highs):
-            mask = ((src >= low) & (src <= high)) | ((dst >= low) & (dst <= high))
+            src_in[prefix] = (src >= low) & (src <= high)
+            dst_in[prefix] = (dst >= low) & (dst <= high)
+            mask = src_in[prefix] | dst_in[prefix]
             if mask.any():
                 populations[prefix].add(packets4[mask], bytes4[mask])
                 recomputed[prefix][0] += int(mask.sum())
                 recomputed[prefix][1] = (recomputed[prefix][1] + _fingerprint(ids4[mask])) % 2**64
+        if on_chunk is not None:
+            on_chunk(FlowBatch(chunk.loc[v4].reset_index(drop=True), src, dst, packets4, bytes4,
+                               src_in, dst_in))
 
     if selection is None:
         saved = _membership_check(info, selected, chunksize, progress)

@@ -132,6 +132,18 @@ run (two-stage Aguri, Random /24) while Overall and flows stay those of `--run`;
 per-prefix flow counts must match that run's native edges.
 散布図は新方針（ポート構成の集計 → 通信分類 → ヒートマップ・100%積み上げ横棒・散布図ダッシュボード）で作り直す予定。
 
+## Port composition (2026-12-07)
+
+`mawi_global_analysis.port_composition aggregate` exports per-native-prefix and
+Overall (protocol, service port, prefix_role) flow/packet/byte counts and shares
+plus a per-prefix summary, reusing the KS aggregation through its new
+`analyze_run(extra_columns=..., on_chunk=...)` hook (KS output unchanged on the
+synthetic tests). `--ks-bundle` takes the run and selection run from a KS output
+and stops on any total mismatch. The service-port rule lives in
+`mawi_global_analysis.service_port`. Synthetic tests only
+(`tests/test_port_composition.py`); not yet run on 202604081400. Classification
+and figures are a later phase. See [the guide](../guide/port-composition.md).
+
 ## Verification and evidence
 
 Tests cover schemas, cache identity, both membership scopes, scan logic, batch

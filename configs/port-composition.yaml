@@ -1,0 +1,13 @@
+# Service-port rule for per-prefix port composition (mawi_global_analysis.service_port).
+# Dataset-independent: only the two transport ports of a flow are used.
+# Order: equal ports -> exactly one preferred port (only if neither port is in the
+# first tier) -> lower tier -> smaller number.
+service_port:
+  # Services that commonly listen on a high port; without this list the tier
+  # rule could pick the peer's ephemeral port (e.g. 51820 is in 49152-65535).
+  preferred_ports: [51820, 1194, 4500]  # WireGuard, OpenVPN, IPsec NAT-T
+  # IANA well-known / registered / dynamic ranges; must be contiguous over 0..65535.
+  tiers:
+    - [0, 1023]
+    - [1024, 49151]
+    - [49152, 65535]

@@ -103,6 +103,11 @@ uv run python -m mawi_global_analysis.flow_size_ks render --input "$KS_OUTPUT"
 D = 1 − F_Overall(1)（= 1 − Overallの1パケットフローの割合）を分数で厳密に返す。
 x* = 1 で Prefix 側の F(1) = 1 となるため、Overallの度数だけで決まる。現在の図には描かない。
 
+## 他の集計からの再利用
+
+`analyze_run(extra_columns=..., on_chunk=...)` は、KSと同じIPv4フロー・所属（`FlowBatch`）を
+チャンクごとに渡す。KSの結果は変わらない。[通信構成](port-composition.md)はこれを使う。
+
 ## 証拠の範囲
 
 合成データでRandom 30件の集計、CDFパネルとPDF・PNG・HTMLの生成を検証した。

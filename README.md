@@ -90,6 +90,11 @@ baseline runの各native PrefixとOverall IPv4のフローサイズ分布を比�
 Random選定は `aggregate --selection-run random24-n30-s20260408` で接続できます。
 [フローサイズKSガイド](docs/guide/flow-size-ks.md)を参照してください。
 
+## Prefixごとの通信構成
+
+KS値と同じフロー・所属で、各PrefixとOverallの（プロトコル, サービスポート）ごとのフロー数・
+パケット数・バイト数と割合を集計できます。[通信構成ガイド](docs/guide/port-composition.md)を参照してください。
+
 ## プレフィックス分布ダッシュボード
 
 保存済みflow-lengthキャッシュから、オフラインで閲覧できる単体HTMLを生成できます。
