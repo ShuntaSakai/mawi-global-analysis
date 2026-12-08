@@ -11,6 +11,7 @@ PCAP からの選定ではこのフィルタが必須です。
 
 `port-composition.yaml` は実験設定ではなく、通信構成の集計でサービスポートを決める規則です
 （[通信構成ガイド](../docs/guide/port-composition.md)）。
+`traffic-classes.yaml` は通信クラスの対応表と判定の基準値です（[通信クラスガイド](../docs/guide/traffic-class.md)）。
 
 実行方法と実データの注意点は [実データ実行 runbook](../docs/guide/real-data-execution-runbook.md)、
 全体の入口は [ルート README](../README.md) を参照してください。

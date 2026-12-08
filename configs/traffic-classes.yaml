@@ -1,0 +1,32 @@
+# Traffic classes for per-prefix port composition (mawi_global_analysis.traffic_class).
+# Hand-curated for this study; not the IANA registry. A (protocol, service_port)
+# belongs to the first listed class that names it. Ports not listed fall back to
+# other_wellknown (<= wellknown_max) or other_registered; a flow without a
+# service port (port-composition rule_basis undetermined) is `undetermined`.
+classes:
+  - name: web
+    tcp: [80, 443, 8080, 8443]
+  - name: quic
+    udp: [443]
+  - name: dns
+    tcp: [53, 853]
+    udp: [53]
+  - name: mail
+    tcp: [25, 465, 587, 110, 995, 143, 993]
+  - name: remote
+    tcp: [22, 23, 3389, 5900]
+  - name: vpn
+    tcp: [1194, 1723]
+    udp: [51820, 1194, 500, 4500, 1701]
+  - name: ntp
+    udp: [123]
+wellknown_max: 1023
+# A prefix's dominant class needs at least this flow share; otherwise `mixed`.
+dominant_min_share: 0.5
+# Prefix-level marker for "SYN to many ports" (a scan-like observed pattern; no
+# claim about intent). All four conditions must hold.
+many_ports_syn:
+  min_distinct_keys: 100          # determined (protocol, service_port) keys
+  max_top_key_share: 0.05         # flow share of the most frequent key
+  min_prefix_syn_sender_share: 0.9  # TCP flows with an observed plain SYN sent from the prefix side
+  min_single_packet_share: 0.8    # flows with packet_count == 1 (from the KS frequencies)

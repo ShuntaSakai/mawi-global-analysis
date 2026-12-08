@@ -1,0 +1,40 @@
+"""Command line: ``classify`` (one selection method) and ``render`` (up to three)."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog='python -m mawi_global_analysis.traffic_class',
+                                     description='traffic classes per prefix from a port-composition bundle')
+    commands = parser.add_subparsers(dest='command', required=True)
+    classify = commands.add_parser('classify', help='classify one port-composition bundle')
+    classify.add_argument('--composition', type=Path, required=True, help='port-composition-v2 bundle')
+    classify.add_argument('--ks-bundle', type=Path, required=True,
+                          help='the flow-size KS bundle the composition was matched to')
+    classify.add_argument('--rule', type=Path, default=None,
+                          help='class table YAML (default configs/traffic-classes.yaml)')
+    classify.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
+    render = commands.add_parser('render', help='heatmap and stacked bars per bundle, one scatter dashboard')
+    render.add_argument('--input', type=Path, action='append', required=True,
+                        help='traffic-class bundle; repeat for up to three selection methods')
+    render.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
+    render.add_argument('--font', default=None)
+    render.add_argument('--font-file', type=str, default=None)
+    render.add_argument('--dpi', type=int, default=300)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'classify':
+            from .analysis import classify as run, export
+            path = export(run(args.composition, args.ks_bundle, args.rule), args.output)
+            print(f'wrote {path}')
+        else:
+            from .dashboard import render_all
+            path = render_all(args.input, args.output, font=args.font, font_file=args.font_file, dpi=args.dpi)
+            print(f'wrote figures and dashboard to {path}')
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f'error: {error}', file=sys.stderr)
+        return 1
+    return 0

@@ -207,4 +207,17 @@ observed plain TCP SYN, otherwise undetermined with no service port), recorded w
 its text hash. `prefix_role` is internal, symmetric, undetermined, server or client
 from that port and endpoint membership; it is a rule label, not an observed role.
 TCP SYN facts use only `initial_syn_receiver_*`. Schema `port-composition-v2`
-replaced the v1 same-tier smaller-port choice; v1 and v2 outputs are not comparable. See [the port composition guide](../guide/port-composition.md).
+replaced the v1 same-tier smaller-port choice; v1 and v2 outputs are not comparable.
+
+## Traffic classes (native prefixes)
+
+Traffic classes are labels from a hand-curated (protocol, service_port) table in
+`configs/traffic-classes.yaml` (first listed class; otherwise other_wellknown up to
+`wellknown_max`, other_registered, or undetermined without a service port), not the
+IANA registry. Shares include undetermined flows in the denominator. The dominant
+class needs `dominant_min_share`, else `mixed`. `many_ports_syn` is a prefix-level
+observed-pattern marker with configurable thresholds (distinct keys, top key share,
+prefix-side SYN sender share, one-packet share); it states no intent and does not
+change the class composition. Classification reads only a hash-verified
+port-composition-v2 bundle and the KS bundle it was matched to. See
+[the traffic class guide](../guide/traffic-class.md). See [the port composition guide](../guide/port-composition.md).

@@ -63,3 +63,7 @@ paper figures and the sort-switching dashboard, read [the flow-size KS guide](..
 For the per-native-prefix (protocol, service port) composition that shares the
 KS flow definition, and the reusable service-port rule, read
 [the port composition guide](../guide/port-composition.md).
+
+For traffic classes built from that composition (hand-curated port table, dominant
+class, many-ports-SYN marker), the heatmap/stacked-bar figures and the scatter
+dashboard, read [the traffic class guide](../guide/traffic-class.md).

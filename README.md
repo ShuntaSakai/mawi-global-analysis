@@ -94,6 +94,8 @@ Random選定は `aggregate --selection-run random24-n30-s20260408` で接続で�
 
 KS値と同じフロー・所属で、各PrefixとOverallの（プロトコル, サービスポート）ごとのフロー数・
 パケット数・バイト数と割合を集計できます。[通信構成ガイド](docs/guide/port-composition.md)を参照してください。
+その結果を通信クラス（web・dns・vpn など）に分類し、ヒートマップ・100%積み上げ横棒・散布図ダッシュボードを
+作れます。[通信クラスガイド](docs/guide/traffic-class.md)を参照してください。
 
 ## プレフィックス分布ダッシュボード
 

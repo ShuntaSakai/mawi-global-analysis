@@ -147,9 +147,16 @@ TCP SYN receiver or leaves them undetermined. The v2 run on 202604081400
 (2026-12-08; volume 32, flow-count 18, Random n30) matched KS flow, packet and
 byte totals for every prefix and Overall, with one identical Overall composition
 across the three selections. Overall rule basis: tier 59.9%, syn_receiver 35.9%,
-undetermined 3.6%, equal 0.5%, preferred 0.1%. Classification and figures are
-not started; no scientific conclusion is recorded here. Classification
-and figures are a later phase. See [the guide](../guide/port-composition.md).
+undetermined 3.6%, equal 0.5%, preferred 0.1%. No scientific conclusion is recorded here.
+
+## Traffic classes and figures (2026-12-08)
+
+`mawi_global_analysis.traffic_class` classifies a port-composition-v2 bundle with
+the hand-curated table `configs/traffic-classes.yaml` (`classify`) and renders
+per-method heatmaps and 100% stacked bars plus one scatter dashboard (D versus
+the top class share) for up to three selection methods (`render`). Synthetic
+tests only (`tests/test_traffic_class.py`); not yet run on 202604081400. See
+[the traffic class guide](../guide/traffic-class.md).
 
 ## Verification and evidence
 
