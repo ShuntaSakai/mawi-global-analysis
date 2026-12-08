@@ -143,8 +143,12 @@ and stops on any total mismatch. The service-port rule lives in
 `mawi_global_analysis.service_port`. A v1 run on 202604081400 (2026-12-08)
 matched KS n for all three selections, but 39.5% of Overall flows fell to the
 same-tier smaller-port fallback; schema v2 now decides same-tier flows by the
-TCP SYN receiver or leaves them undetermined. v2 is tested on synthetic data
-only and has not been rerun on 202604081400. Classification
+TCP SYN receiver or leaves them undetermined. The v2 run on 202604081400
+(2026-12-08; volume 32, flow-count 18, Random n30) matched KS flow, packet and
+byte totals for every prefix and Overall, with one identical Overall composition
+across the three selections. Overall rule basis: tier 59.9%, syn_receiver 35.9%,
+undetermined 3.6%, equal 0.5%, preferred 0.1%. Classification and figures are
+not started; no scientific conclusion is recorded here. Classification
 and figures are a later phase. See [the guide](../guide/port-composition.md).
 
 ## Verification and evidence
