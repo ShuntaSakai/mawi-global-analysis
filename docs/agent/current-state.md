@@ -10,16 +10,23 @@
 
 Scan analysis retains the Raw, Strict and Broad inclusion decisions on one
 fixed selected set. The source-driven config uses provisional pattern count 3
-and unique targets 2 for `syn_to_rst`. Batch jobs record their run provenance.
-Notebooks cover threshold exploration, main comparison, prefix deep-dive,
-multi-dataset validation, one-packet context, and flow-length histograms.
+and unique targets 2 for `syn_to_rst`. See the
+[execution runbook](../guide/real-data-execution-runbook.md) for preparation
+and storage boundaries.
 
-The one-packet context workflow supports an extracted window plus its full
-DITL capture, or local DITL chunks with reusable observation caches. The
-sequential downloader/orchestrator validates the completed source run, records
-durable checkpoints and uses SQLite to resume aggregation. See the
-[execution runbook](../guide/real-data-execution-runbook.md) for preparation,
-storage and deletion boundaries.
+## Removed workflows (2026-12-08)
+
+Unused by the thesis analysis and removed with their tests: the DITL one-packet
+context workflow (`one_packet_context*`, `ditl_*`, `run_one_packet_context.py`,
+`run_ditl_one_packet_context.py`, `download_ditl_chunk.py`,
+`scripts/report_ditl_disk_preflight.py`), the multi-dataset batch runner
+(`batch.py`, `run_batch.py`, `datasets/`), all notebooks 01-06 with
+`comparison.py` and `flow_length_individual.py`, and the notebook-only loaders in
+`io.py` (`load_run` stays). `flow_length.py`, `host_counts.py`,
+`flow_length_cache.py`, `prefix_dashboard.py`, `prefix_ip_behavior.py` and
+`capture_window.py` stay: the KS, port-composition, two-stage, normalized24 and
+Agurim prime code import them, and KS/port-composition code identity hashes
+`flow_length.py`. Historical sections below still mention the removed items.
 
 ## RLS weight comparison phase 1 (2026-11-04)
 
@@ -160,14 +167,10 @@ tests only (`tests/test_traffic_class.py`); not yet run on 202604081400. See
 
 ## Verification and evidence
 
-Tests cover schemas, cache identity, both membership scopes, scan logic, batch
-and DITL context, and compiled selectors on synthetic inputs. A real-capture
-run needs its own input, configuration, output manifest and reviewed results.
+Tests cover schemas, cache identity, both membership scopes, scan logic and
+compiled selectors on synthetic inputs. A real-capture run needs its own input,
+configuration, output manifest and reviewed results.
 
-Notebook 06 has three known mismatches between its current cells and tests.
-The tests expect prior-result error handling in the last cell, PNG exports,
-and inline individual-target figures. These mismatches are tracked in
-`tests/unit/test_flow_length.py` and
-`tests/unit/test_flow_length_individual.py`. The
-[flow-length guide](../guide/prefix-flow-length-histograms.md) documents the
-current Notebook and available analysis APIs.
+The three known Notebook 06 test mismatches went away with the notebook on
+2026-12-08. The [flow-length guide](../guide/prefix-flow-length-histograms.md)
+documents the remaining `flow_length` analysis API.

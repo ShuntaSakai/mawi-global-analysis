@@ -1,16 +1,14 @@
 # Repository Architecture
 
 The repository separates reusable packet-derived observations from
-experiment-specific interpretation and notebook analysis.
+experiment-specific interpretation and CLI-driven aggregation.
 
 | Directory | Responsibility |
 | --- | --- |
 | `configs/` | Self-contained YAML definitions for named experiments. |
 | `data/` | Local raw captures and reusable processed/cache artifacts by dataset. |
-| `datasets/` | Dataset-selection inputs used by batch workflows. |
 | `docs/` | Maintained execution guides and research contracts. |
-| `notebooks/` | Visible research aggregation, inspection, and visualization. |
-| `results/` | Run-specific artifacts, manifests, and batch outputs. |
+| `results/` | Run-specific artifacts and manifests. |
 | `scripts/` | Focused operational and validation utilities. |
 | `src/` | Python package implementing pipeline stages and artifact contracts. |
 | `tests/` | Unit and integration coverage with fixture inputs. |
@@ -22,7 +20,7 @@ experiment-specific interpretation and notebook analysis.
 raw data
   -> reusable processed/cache artifacts
   -> run-specific results
-  -> notebook analysis and visualization
+  -> aggregation CLIs (KS, composition, classes) and their figures
 ```
 
 Raw captures are resolved into dataset inputs. The pipeline derives canonical
@@ -30,5 +28,7 @@ flows and BPF-filtered Aguri artifacts that can be reused when their semantic
 identities match. Direct Prime and Two-stage derive selector input from the
 IPv4 TCP/UDP subset of canonical flows. A named run then writes interpretation artifacts such as scan labels,
 prefix ledgers, membership mappings, and a run manifest under `results/`.
-Notebooks load those artifacts to make aggregations and visualizations explicit
-rather than embedding figure-specific aggregation in the pipeline.
+Separate aggregation CLIs (`flow_size_ks`, `port_composition`, `traffic_class`)
+load those artifacts to make aggregations and figures explicit rather than
+embedding figure-specific aggregation in the pipeline. The former notebooks,
+batch runner and DITL one-packet context workflow were removed on 2026-12-08.

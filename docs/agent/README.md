@@ -10,15 +10,14 @@ semantics, flow/prefix/scan behavior, artifact boundaries, caching, or
 provenance. It is the current repository-wide contract for those concerns.
 
 Read [repository-architecture.md](repository-architecture.md) before changing
-pipeline boundaries, artifact locations, command-line orchestration, or
-notebooks.
+pipeline boundaries, artifact locations, or command-line orchestration.
 
 Read [development-workflow.md](development-workflow.md) before any repository
 change. It defines the required working-tree, Git, review, and completion
 practices.
 
 Read [current-state.md](current-state.md) when selecting an experiment,
-running existing notebooks, assessing what has been verified, or planning
+assessing what has been verified, or planning
 follow-up work. It is a maintained factual snapshot, not a source of
 scientific conclusions.
 

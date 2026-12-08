@@ -24,7 +24,7 @@ PYTHONPATH=src uv run python scripts/export_prefix_dashboard.py \
 `--notes` は省略可能です。`--output` はまだ存在しない `.html` ファイルを指定します。
 既存ファイル、入力成果物、キャッシュは上書きしません。キャッシュ内への出力も拒否します。
 
-`--cache-dir` は06で指定した `MAWI_FLOW_LENGTH_EXACT_CACHE_DIR` と同じ**キャッシュ基底ディレクトリ**です。
+`--cache-dir` は `analyze_run(..., exact_cache_dir=...)` に指定したものと同じ**キャッシュ基底ディレクトリ**です。
 その下のハッシュ名ディレクトリや `exact_counts.sqlite` 自体ではありません。
 `load_cached_run()` を通じてmanifestと成果物の識別情報・キャッシュのハッシュを照合します。
 元CSVの存在・ヘッダー等も検査するので、キャッシュだけをMacへコピーして生成する用途には使えません。
@@ -32,7 +32,7 @@ manifestに記録された元成果物の参照が有効な研究室PCで生成�
 
 このコマンドはPCAP解析・フロー生成・Scan再判定・再集計を行いません。
 キャッシュがない、入力が更新された、キャッシュが壊れた、表の整合性が崩れた場合は理由を表示して停止します。
-自動的にキャッシュを作成・修復する動作はありません。必要な場合は別途06ノートブックの手順で
+自動的にキャッシュを作成・修復する動作はありません。必要な場合は別途 `analyze_run(..., exact_cache_dir=...)`（下の例）で
 既存CSVからキャッシュを準備してから、生成コマンドを再実行してください。
 高速な入力照合は既存APIと同じpath/size/mtime方式であり、意図的にmetadataを維持した内容置換を証明するものではありません。
 
@@ -204,7 +204,7 @@ Safariと `file://` からの直接オープンは実ブラウザでは未確認
 
 ## IP数を初回集計から保存する
 
-06の `analyze_run(..., exact_cache_dir=...)` が、フロー数・中央値・p95と一緒に
+`analyze_run(..., exact_cache_dir=...)` が、フロー数・中央値・p95と一緒に
 `unique_endpoint_ips` と `unique_sender_ips` を集計し、既存の
 `flow_length_summary.csv`（キャッシュ内部の統計表）に保存します。
 通常のHTML生成コマンドだけでこの2列を自動的に読み込むため、追加の
@@ -233,12 +233,12 @@ flow manifest、元成果物のpath/size/mtimeとも対応づけられます。
 
 `flow-length-exact-v1` は読み取り互換を保ち、HTMLではIP数を「未集計」と表示します。
 HTML生成は勝手に全フローを読み直したり、旧キャッシュを書き換えたりしません。
-06ノートブックを既存の設定で一度再実行すると、保存済みフローCSVからIP数も集計して、
+`analyze_run()` を既存の設定で一度再実行すると、保存済みフローCSVからIP数も集計して、
 同じキャッシュ基底内の別のハッシュ名フォルダーにv2を保存します。PCAP再解析・Scan再判定は不要です。
 以後はv2の保存値を再利用し、IP集計のための元フロー全行走査はしません。
 
-Notebookを使わず準備する場合の例です。`/absolute/path/exact-cache-base` とscratchは
-**手元の06で指定した実パス**へ置き換えてください。以下のブロック全体をシェルに貼り付けます。
+準備する場合の例です（Notebook 06は削除済み）。`/absolute/path/exact-cache-base` とscratchは
+**以前のキャッシュ作成時に指定した実パス**へ置き換えてください。以下のブロック全体をシェルに貼り付けます。
 
 ```bash
 PYTHONPATH=src uv run --no-sync python - <<'PY'

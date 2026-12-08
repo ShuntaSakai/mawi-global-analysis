@@ -1,6 +1,8 @@
 # 選定nativeプレフィックスごとのフロー長ヒストグラム
 
-入口は `notebooks/06_prefix_flow_length_histograms.ipynb`。
+実装は `mawi_global_analysis.flow_length` の `analyze_run()`。以前の入口だった Notebook 06 と
+個別図モジュール `flow_length_individual` は削除した。`inspect_run()` などはフローサイズKS・通信構成・
+2段階Aguriの検証でも使われるので、モジュール自体は残している。
 flow lengthはcanonicalな双方向5タプルあたりの`packet_count`であり、バイト数ではない。
 Raw / Broad removed / Broad retainedを同じ区間で比較する。
 
@@ -29,30 +31,23 @@ Aguriのraw出力・候補CSV、source_scan_windows、source_scan_summary、PCAP
 
 ## 実行設定
 
-既存環境はrepo rootで`uv sync`を済ませ、Python 3.12のカーネルを使用する。
-PCAP解析・Aguriのビルドは不要。今回の変更で依存ライブラリは追加していない。
+既存環境はrepo rootで`uv sync`を済ませる。PCAP解析・Aguriのビルドは不要。
 
-研究室PC上で環境変数を設定してJupyterを起動する例:
+```python
+from pathlib import Path
+from mawi_global_analysis.flow_length import analyze_run
 
-```bash
-export MAWI_ANALYSIS_ROOT=/path/to/mawi-global-analysis
-export MAWI_DATASET_ID=202604081400
-export MAWI_RUN_NAME=scan_source_driven_removal
-export MAWI_FLOW_LENGTH_SCRATCH_DIR=/path/to/existing/large/local/scratch
-export MAWI_FLOW_LENGTH_CHUNK_SIZE=100000
-uv run jupyter lab notebooks/06_prefix_flow_length_histograms.ipynb
+result = analyze_run(
+    Path('/path/to/analysis-root'), '202604081400', 'scan_source_driven_removal',
+    chunksize=100_000, scratch_dir=Path('/path/to/existing/large/local/scratch'),
+    exact_cache_dir=Path('/path/to/exact-cache-base'),
+)
 ```
 
-`SCRATCH_DIR`の例は実在するディレクトリに置き換える。Notebookの最初の設定セルでも
-同じパラメータを直接設定できる。コードをこのrepoから起動し、データrootは別指定できる。
-絶対artifact pathはDATA_ROOT変更では付け替わらない。移動済みファイルを黙って拾わず停止する。
-
-デモは`MAWI_FLOW_LENGTH_DEMO=1`か`DEMO=True`でのみ有効。隔離された一時rootに
-少数の合成CSV/manifestを作り、同じ検査・集計経路を通す。パターンラベルは合成の既知ラベルであり、
+`scratch_dir` の例は実在するディレクトリに置き換える。絶対artifact pathは付け替わらない。
+移動済みファイルを黙って拾わず停止する。合成の動作確認には `make_demo_run()` が隔離された
+一時rootに少数の合成CSV/manifestを作る。パターンラベルは合成の既知ラベルであり、
 Scan検出器自体やMAWIデータの検証にはならない。入力欠落時の自動フォールバックはない。
-
-Notebookは共通ビンの比較グラフとRawの一覧を表示する。Raw一覧の対象が
-既定の4行×5列を超える場合は、表示セルの `NROWS`・`NCOLS` を増やす。
 オフライン表示用HTMLは[ダッシュボードガイド](prefix-dashboard.md)のCLIから生成する。
 
 ## 集計と検査
@@ -106,23 +101,18 @@ uv run pytest -q
 
 新規テストは既知の合成CSVを独立に作成し、NumPyの中央値・p95と比較する。
 チャンクサイズ1/2/100、二重所属、0件prefix、空群、順序が逆のlabels、不正manifest/設定/値、
-重複ID、孤立ID、所属欠落を検査する。デモモードの全コードセル実行と、実データ欠落時の停止も検査する。
-集計に失敗した再実行では古い結果を無効化し、入力を変更したままの表示・保存も拒否する。
+重複ID、孤立ID、所属欠落を検査する。
 合成テストは実装検証であり、実データ再現の証拠ではない。
 
 ## 整数度数の保存と再利用
 
 初回集計で `exact_counts.sqlite` に整数パケット数ごとの度数を保存する。
-Notebookの既定キャッシュ先は
-`<DATA_ROOT>/results/flow_length_exact_cache/<dataset>/<run>/`。
-`MAWI_FLOW_LENGTH_EXACT_CACHE_DIR` で変更できる。
+保存先は `analyze_run(..., exact_cache_dir=...)` で指定する（従来の例：
+`<DATA_ROOT>/results/flow_length_exact_cache/<dataset>/<run>/`）。
 
 キャッシュはrun manifestとflow manifestの来歴、入力CSVのパス・サイズ・更新時刻を
 照合する。SQLiteとsummary・histogramのチェックサムも検査する。入力が変わると
 別の識別子で保存する。
 
 プログラムから再利用するには `analyze_run(..., exact_cache_dir=Path(...))` を使う。
-正確な整数度数から線形ヒストグラムを描くには
-`flow_length_individual.plot_individual_target(result, target, x_max=100, y_axis="count")`
-を使う。対象はnative CIDR、`selected_union`、`overall_ipv4`。
-`x_max` を省略すると全域を表示する。割合の分母は表示範囲外を含む各群のフロー数。
+集計対象はnative CIDR、`selected_union`、`overall_ipv4`。

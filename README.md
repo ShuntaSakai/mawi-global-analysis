@@ -10,7 +10,7 @@ Prefix 選定器の入力は IPv4 TCP/UDP に限定します。
 raw packet captures
   -> 再利用可能な flow / Aguri cache
   -> 実験ごとの結果と provenance
-  -> Notebook による集計・可視化
+  -> 集計 CLI による論文用の図・ダッシュボード
 ```
 
 共有可能な PCAP 由来の観測結果は `data/` に、実験固有のラベル・プレフィックス
@@ -38,10 +38,8 @@ make -C vendor/agurim/src
 | --- | --- |
 | [configs/](configs/README.md) | 名前付き実験の YAML 設定。 |
 | [data/](data/README.md) | raw capture と再利用可能な処理済み cache。データ本体は通常 Git 管理外。 |
-| [datasets/](datasets/README.md) | batch 実行で使うデータセット一覧。 |
 | [docs/](docs/) | 運用・設計・AI 向けドキュメント。 |
-| [notebooks/](notebooks/README.md) | 結果の集計、検査、可視化。 |
-| `results/` | 実験固有の artifact、manifest、batch 出力。 |
+| `results/` | 実験固有の artifact と manifest。 |
 | [scripts/](scripts/README.md) | 検証・運用向けの補助スクリプト。 |
 | [src/](src/README.md) | 解析パイプラインの Python パッケージ。 |
 | [tests/](tests/README.md) | unit、integration、fixture。 |
@@ -50,8 +48,8 @@ make -C vendor/agurim/src
 ## 実験と解析
 
 利用する実験条件は [configs/](configs/README.md) から選びます。実行済みの結果は
-`results/` の run manifest とともに確認し、Notebook で集計・可視化
-します。実行コマンドと raw data の扱いは、先に
+`results/` の run manifest とともに確認し、各集計 CLI（フローサイズKS・通信構成など）で
+集計・可視化します。実行コマンドと raw data の扱いは、先に
 [実データ実行 runbook](docs/guide/real-data-execution-runbook.md) を確認してください。
 
 AI エージェント向けの参照順と研究契約は [docs/agent/](docs/agent/README.md) にあります。
