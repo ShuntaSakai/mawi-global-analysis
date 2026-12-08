@@ -26,6 +26,9 @@ SEL = '203.0.113.0/24'
 # ---------------------------------------------------------------- service-port rule
 
 
+A_, B_, NONE = service_port.SIDE_A, service_port.SIDE_B, service_port.SIDE_NONE
+
+
 @pytest.mark.parametrize('a,b,port,side,basis', [
     (443, 51000, 443, service_port.SIDE_A, 'tier'),
     (51000, 443, 443, service_port.SIDE_B, 'tier'),
@@ -37,12 +40,24 @@ SEL = '203.0.113.0/24'
     (50000, 4500, 4500, service_port.SIDE_B, 'preferred'),
     (51820, 443, 443, service_port.SIDE_B, 'tier'),            # well-known still beats preferred
     (1194, 51820, 1194, service_port.SIDE_A, 'tier'),          # both preferred: tier decides
-    (30000, 40000, 30000, service_port.SIDE_A, 'lower_in_tier'),
-    (60001, 50000, 50000, service_port.SIDE_B, 'lower_in_tier'),
-    (0, 80, 0, service_port.SIDE_A, 'lower_in_tier'),
+    (30000, 40000, None, NONE, 'undetermined'),              # same tier, no SYN
+    (60001, 50000, None, NONE, 'undetermined'),
+    (0, 80, None, NONE, 'undetermined'),
 ])
 def test_default_service_port_rule(a, b, port, side, basis):
     assert service_port.choose(a, b) == (port, side, basis)
+
+
+@pytest.mark.parametrize('a,b,syn,port,side,basis', [
+    (52000, 60000, B_, 60000, B_, 'syn_receiver'),          # SYN decides inside a tier
+    (52000, 60000, A_, 52000, A_, 'syn_receiver'),
+    (30000, 40000, B_, 40000, B_, 'syn_receiver'),
+    (443, 51000, B_, 443, A_, 'tier'),                      # SYN never overrides earlier steps
+    (51820, 60000, B_, 51820, A_, 'preferred'),
+    (8080, 8080, A_, 8080, service_port.SIDE_EQUAL, 'equal'),
+])
+def test_tcp_syn_receiver_decides_same_tier_only(a, b, syn, port, side, basis):
+    assert service_port.choose(a, b, syn_receiver_side=syn) == (port, side, basis)
 
 
 def test_rule_is_symmetric_and_vectorized():
@@ -51,14 +66,20 @@ def test_rule_is_symmetric_and_vectorized():
     a = rng.integers(0, 65536, 5000)
     b = np.where(rng.random(5000) < 0.1, a, rng.integers(0, 65536, 5000))
     a[:20], b[20:40] = 51820, 1194
-    s1, side1, basis1 = service_port.classify(a, b)
-    s2, side2, basis2 = service_port.classify(b, a)
+    syn = rng.choice([A_, B_, NONE], 5000).astype(np.int8)
+    flipped = np.select([syn == A_, syn == B_], [B_, A_], NONE).astype(np.int8)
+    s1, side1, basis1 = service_port.classify(a, b, syn_receiver_side=syn)
+    s2, side2, basis2 = service_port.classify(b, a, syn_receiver_side=flipped)
     assert (s1 == s2).all() and (basis1 == basis2).all()
-    swapped = np.select([side2 == 0, side2 == 1], [1, 0], 2)
+    swapped = np.select([side2 == A_, side2 == B_], [B_, A_], side2)
     assert (side1 == swapped).all()
+    assert {service_port.BASES[i] for i in basis1} >= {'equal', 'preferred', 'tier', 'syn_receiver',
+                                                       'undetermined'}
+    assert ((s1 == service_port.NO_PORT) == (basis1 == service_port.BASIS_UNDETERMINED)).all()
     for i in range(0, 5000, 97):
-        assert service_port.choose(int(a[i]), int(b[i])) == (int(s1[i]), int(side1[i]),
-                                                              service_port.BASES[basis1[i]])
+        port = None if s1[i] == service_port.NO_PORT else int(s1[i])
+        assert service_port.choose(int(a[i]), int(b[i]), syn_receiver_side=int(syn[i])) == \
+            (port, int(side1[i]), service_port.BASES[basis1[i]])
 
 
 def test_rule_config_is_loaded_and_validated(tmp_path):
@@ -66,22 +87,35 @@ def test_rule_config_is_loaded_and_validated(tmp_path):
     assert rule == service_port.DEFAULT_RULE
     assert digest == hashlib.sha256(text.encode()).hexdigest()
     custom = tmp_path / 'rule.yaml'
-    custom.write_text('service_port:\n  preferred_ports: []\n  tiers: [[0, 1023], [1024, 65535]]\n')
+    same = '  same_tier: {tcp_syn_receiver: %s, otherwise: %s}\n'
+    custom.write_text('service_port:\n  preferred_ports: []\n  tiers: [[0, 1023], [1024, 65535]]\n'
+                      + same % ('false', 'lower_port'))
     rule, _, _ = service_port.load_rule(custom)
     assert service_port.choose(51820, 60000, rule) == (51820, 0, 'lower_in_tier')
-    assert service_port.choose(40000, 50000, rule) == (40000, 0, 'lower_in_tier')
+    assert service_port.choose(40000, 50000, rule, B_) == (40000, 0, 'lower_in_tier')  # SYN off
+    custom.write_text('service_port:\n  preferred_ports: []\n  tiers: [[0, 65535]]\n'
+                      + same % ('true', 'lower_port'))
+    rule, _, _ = service_port.load_rule(custom)
+    assert service_port.choose(80, 40000, rule, B_) == (40000, 1, 'syn_receiver')
+    assert service_port.choose(80, 40000, rule) == (80, 0, 'lower_in_tier')
     for bad in ('service_port:\n  preferred_ports: []\n  tiers: [[0, 1023], [1025, 65535]]\n',
                 'service_port:\n  preferred_ports: []\n  tiers: [[0, 1023]]\n',
                 'service_port:\n  preferred_ports: [70000]\n  tiers: [[0, 65535]]\n',
                 'service_port:\n  preferred_ports: [1, 1]\n  tiers: [[0, 65535]]\n',
                 'service_port:\n  tiers: [[0, 65535]]\n',
                 'service_port:\n  preferred_ports: [500]\n  tiers: [[0, 1023], [1024, 65535]]\n',
+                'service_port:\n  preferred_ports: []\n  tiers: [[0, 65535]]\n'
+                + same % ('true', 'random'),
+                'service_port:\n  preferred_ports: []\n  tiers: [[0, 65535]]\n'
+                + same % ('1', 'undetermined'),
                 'other: 1\n'):
         custom.write_text(bad)
         with pytest.raises(ValueError):
             service_port.load_rule(custom)
     with pytest.raises(ValueError):
         service_port.classify([65536], [1])
+    with pytest.raises(ValueError):
+        service_port.classify([1], [2], syn_receiver_side=[2])
 
 
 # ---------------------------------------------------------------- saved run
@@ -97,6 +131,10 @@ FLOWS = [
     ('198.51.100.6', 30000, '192.0.2.30', 40000, 6, 4, ('198.51.100.6', 30000)),  # f6 A client, B server
     ('203.0.113.1', 1000, '203.0.113.2', 60001, 17, 1, None),                  # f7 Overall only
     ('2001:db8::1', 443, '2001:db8::2', 50000, 6, 9, None),                    # f8 IPv6 excluded
+    ('198.51.100.7', 52000, '198.18.1.1', 60000, 6, 2, ('198.18.1.1', 60000)),  # f9 B client, SYN decides
+    ('198.51.100.8', 50000, '198.18.1.2', 60002, 17, 1, None),                 # f10 B undetermined (UDP)
+    ('198.51.100.9', 50001, '198.18.1.3', 50002, 6, 1, None),                  # f11 B undetermined (no SYN)
+    ('198.51.100.10', 50003, '198.51.100.11', 50004, 17, 1, None),             # f12 B internal, no port
 ]
 
 
@@ -194,16 +232,22 @@ def test_prefix_roles_ports_and_internal_flow(saved):
     assert internal['tcp_prefix_syn_receiver_flows'] == 1
     assert _cells(a, 17, 123, 'symmetric')['basis_equal_flows'] == 1
     client = _cells(a, 6, 30000, 'client')
-    assert client['basis_lower_in_tier_flows'] == 1
+    assert client['basis_syn_receiver_flows'] == 1
     assert client['tcp_syn_observed_flows'] == 1 and client['tcp_prefix_syn_receiver_flows'] == 0
     assert client['tcp_service_side_syn_receiver_flows'] == 1
     b = result.prefixes[B]
-    assert set(b.cells) == {(17, 51820, 'server'), (6, 30000, 'server')}
+    no = service_port.NO_PORT
+    assert set(b.cells) == {(17, 51820, 'server'), (6, 30000, 'server'), (6, 60000, 'client'),
+                            (17, no, 'undetermined'), (6, no, 'undetermined'), (17, no, 'internal')}
+    assert _cells(b, 6, 60000, 'client')['basis_syn_receiver_flows'] == 1
+    assert _cells(b, 6, 60000, 'client')['tcp_service_side_syn_receiver_flows'] == 1
+    assert _cells(b, 17, no, 'undetermined')['basis_undetermined_flows'] == 1
+    assert _cells(b, 6, no, 'undetermined')['basis_undetermined_flows'] == 1
     assert _cells(b, 17, 51820, 'server')['basis_preferred_flows'] == 1
     assert _cells(b, 6, 30000, 'server')['tcp_prefix_syn_receiver_flows'] == 1
     # Overall: every IPv4 flow once, no role; IPv6 excluded.
     assert all(role == '' for _, _, role in result.overall.cells)
-    assert result.overall.total('flows') == 8
+    assert result.overall.total('flows') == 12
     assert _cells(result.overall, 6, 443, '')['flows'] == 3
     assert _cells(result.overall, 17, 1000, '')['basis_tier_flows'] == 1
 
@@ -217,7 +261,7 @@ def test_totals_equal_ks_population_n(saved):
         assert table.total('packets') == item.population.packet_total
         assert table.total('bytes') == item.population.byte_total
     assert result.overall.total('flows') == ks.overall.flow_count
-    assert {p.prefix: p.population.flow_count for p in ks.prefixes} == {A: 6, B: 2}
+    assert {p.prefix: p.population.flow_count for p in ks.prefixes} == {A: 6, B: 6}
 
 
 def test_chunk_size_does_not_change_results(saved):
@@ -233,7 +277,7 @@ def test_ks_refactor_keeps_results(saved):
     assert plain.overall == hooked.overall
     assert [(p.prefix, p.population, p.ks) for p in plain.prefixes] == \
            [(p.prefix, p.population, p.ks) for p in hooked.prefixes]
-    assert sum(len(batch.frame) for batch in seen) == 8
+    assert sum(len(batch.frame) for batch in seen) == 12
     with pytest.raises(ValueError, match='unknown flow column'):
         ks_analysis.analyze_run(saved[0], 'fixture', 'baseline', extra_columns=('nope',))
 
@@ -266,9 +310,18 @@ def test_export_shares_sum_to_one_and_files_are_bound(saved, tmp_path):
     assert float(row.internal_flow_share) == pytest.approx(1 / 6)
     assert row.ks_flow_count == '6' and row.ks_match == ''
     assert stats.loc[B].top_packet_key == 'udp/51820'
-    assert stats.loc[analysis.OVERALL].flows == '8'
+    assert stats.loc[analysis.OVERALL].flows == '12'
+    assert float(stats.loc[analysis.OVERALL].no_service_port_flow_share) == pytest.approx(3 / 12)
+    assert stats.loc[analysis.OVERALL].undetermined_flow_share == ''
+    row_b = stats.loc[B]
+    assert (row_b.distinct_keys, row_b.top_flow_key) == ('3', 'tcp/30000')
+    assert float(row_b.top_flow_share) == pytest.approx(1 / 6)
+    assert float(row_b.undetermined_flow_share) == pytest.approx(2 / 6)
+    assert float(row_b.no_service_port_flow_share) == pytest.approx(3 / 6)
+    undetermined = composition[(composition.prefix == B) & (composition.service_port == '')]
+    assert set(undetermined.prefix_role) == {'undetermined', 'internal'}
     assert summary['service_port_rule']['rule']['preferred_ports'] == [51820, 1194, 4500]
-    assert summary['overall']['flow_count'] == 8
+    assert summary['overall']['flow_count'] == 12
     assert (composition.selection_method == 'volume').all()
     with pytest.raises(FileExistsError):
         _export(saved, tmp_path)
@@ -279,13 +332,17 @@ def test_flow_detail_is_optional_and_consistent(saved, tmp_path):
     with gzip.open(out / 'flow_detail.csv.gz', 'rt') as stream:
         detail = pd.read_csv(stream, keep_default_na=False)
     assert tuple(detail.columns) == analysis.DETAIL_COLUMNS
-    assert len(detail) == 6 + 2
+    assert len(detail) == 6 + 6
     f6 = detail.set_index(['prefix', 'flow_id'])
     assert tuple(f6.loc[(A, 'f6'), ['prefix_port', 'peer_port', 'service_port', 'prefix_role']]) == \
-        (40000, 30000, 30000, 'client')
+        (40000, 30000, '30000', 'client')
     assert tuple(f6.loc[(A, 'f4'), ['prefix_port', 'peer_port', 'prefix_role']]) == (443, 55000, 'internal')
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['files']['flow_detail.csv.gz']['row_count'] == 8
+    assert tuple(f6.loc[(B, 'f12'), ['prefix_port', 'peer_port', 'service_port', 'rule_basis', 'prefix_role']]) \
+        == (50003, 50004, '', 'undetermined', 'internal')
+    assert tuple(f6.loc[(B, 'f9'), ['prefix_port', 'peer_port', 'service_port', 'rule_basis', 'prefix_role']]) \
+        == (52000, 60000, '60000', 'syn_receiver', 'client')
+    assert summary['files']['flow_detail.csv.gz']['row_count'] == 12
 
 
 def test_overall_digest_is_independent_of_selection(saved, tmp_path):

@@ -202,7 +202,9 @@ in the same pass; per-prefix flow, packet and byte totals must equal the KS
 population (and a given KS bundle, whose run and selection run must match).
 One service port per flow is chosen only from its two ports by the configurable
 rule in `configs/port-composition.yaml` (equal; exactly one preferred port when
-neither port is in the first tier; lower tier; smaller port), recorded with its
-text hash. `prefix_role` is internal, symmetric, server or client from that port
-and endpoint membership; it is a port-rule label, not an observed role. TCP SYN
-counts use only `initial_syn_receiver_*`. See [the port composition guide](../guide/port-composition.md).
+neither port is in the first tier; lower tier; within one tier the receiver of an
+observed plain TCP SYN, otherwise undetermined with no service port), recorded with
+its text hash. `prefix_role` is internal, symmetric, undetermined, server or client
+from that port and endpoint membership; it is a rule label, not an observed role.
+TCP SYN facts use only `initial_syn_receiver_*`. Schema `port-composition-v2`
+replaced the v1 same-tier smaller-port choice; v1 and v2 outputs are not comparable. See [the port composition guide](../guide/port-composition.md).

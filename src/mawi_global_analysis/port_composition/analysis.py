@@ -9,9 +9,12 @@ totals equal the KS populations by construction (and are checked).
 Per flow (see ``docs/guide/port-composition.md``):
 
 * ``service_port`` and ``rule_basis`` come from :mod:`mawi_global_analysis.service_port`.
+* ``service_port`` is blank (``undetermined``) when both ports are in the same
+  tier and no TCP SYN receiver decides it (default rule).
 * ``prefix_role`` of a member flow: ``internal`` if both endpoints are in the
-  prefix; otherwise ``symmetric`` if both ports are equal, ``server`` if the
-  prefix-side port is the service port, else ``client``. Overall has no role.
+  prefix; otherwise ``symmetric`` if both ports are equal, ``undetermined`` if
+  the service port is, ``server`` if the prefix-side port is the service port,
+  else ``client``. Overall has no role.
 * A flow whose two endpoints are in the same prefix is counted once (as for KS).
 * TCP auxiliary counts use only an observed plain SYN
   (``initial_syn_receiver_*``); canonical src/dst never implies a role.
@@ -42,12 +45,13 @@ from mawi_global_analysis.flow_size_ks.analysis import (
 )
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.service_port import (
-    BASES, MAX_PORT, SIDE_A, SIDE_B, SIDE_EQUAL, ServicePortRule, classify, load_rule,
+    BASES, MAX_PORT, NO_PORT, SIDE_A, SIDE_B, SIDE_EQUAL, SIDE_NONE, ServicePortRule, classify,
+    load_rule,
 )
 
-SCHEMA = 'port-composition-v1'
+SCHEMA = 'port-composition-v2'
 PROTOCOL_NAMES = {6: 'tcp', 17: 'udp'}
-ROLES = ('server', 'client', 'symmetric', 'internal')
+ROLES = ('server', 'client', 'symmetric', 'internal', 'undetermined')
 EXTRA_COLUMNS = ('src_port', 'dst_port', 'initial_syn_receiver_ip', 'initial_syn_receiver_port')
 COUNTERS = ('flows', 'packets', 'bytes', *(f'basis_{b}_flows' for b in BASES),
             'tcp_syn_observed_flows', 'tcp_prefix_syn_receiver_flows',
@@ -59,13 +63,13 @@ COMPOSITION_COLUMNS = (*IDENTIFIERS, 'protocol', 'service_port', 'prefix_role',
 SUMMARY_COLUMNS = (*IDENTIFIERS, 'prefix_length', 'flows', 'packets', 'bytes', 'distinct_keys',
                    'top_flow_key', 'top_flow_share', 'top_packet_key', 'top_packet_share',
                    'top_byte_key', 'top_byte_share', 'tcp_flow_share', 'udp_flow_share',
-                   *(f'{role}_flow_share' for role in ROLES),
+                   *(f'{role}_flow_share' for role in ROLES), 'no_service_port_flow_share',
                    'ks_distance', 'x_star', 'ks_flow_count', 'ks_match')
 DETAIL_COLUMNS = ('prefix', 'flow_id', 'protocol', 'prefix_port', 'peer_port', 'service_port',
                   'rule_basis', 'prefix_role', 'packets', 'bytes')
 _METHOD = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]*')
 
-Key = tuple[int, int, str]  # (protocol number, service port, prefix role; '' for Overall)
+Key = tuple[int, int, str]  # (protocol, service port or NO_PORT, prefix role; '' for Overall)
 
 
 @dataclass
@@ -121,10 +125,9 @@ class _Aggregator:
         dport = _integers(frame.dst_port, 'flows.dst_port').to_numpy(np.int64)
         if (sport > MAX_PORT).any() or (dport > MAX_PORT).any():
             raise ValueError(f'flows: port must be in 0..{MAX_PORT}')
-        service, side, basis = classify(sport, dport, self.rule)
 
         has_syn = frame.initial_syn_receiver_ip.ne('').to_numpy()
-        recv_side = np.full(len(frame), -1, dtype=np.int8)
+        recv_side = np.full(len(frame), SIDE_NONE, dtype=np.int8)
         if has_syn.any():
             if (protocol[has_syn] != 6).any():
                 raise ValueError('flows: initial_syn_receiver_* is set on a non-TCP flow')
@@ -137,7 +140,8 @@ class _Aggregator:
                 raise ValueError('flows: initial SYN receiver is not an endpoint of its flow')
             recv_side[has_syn] = np.where(at_src, SIDE_A, SIDE_B)
         self.audit['tcp_syn_observed_flows'] += int(has_syn.sum())
-        service_receiver = has_syn & (recv_side == np.where(side == SIDE_EQUAL, recv_side, side))
+        service, side, basis = classify(sport, dport, self.rule, recv_side)
+        service_receiver = has_syn & ((side == SIDE_EQUAL) | (side == recv_side))
 
         packets, byte_counts = batch.packets, batch.byte_counts
         ones = np.ones(len(frame), dtype=np.int64)
@@ -162,21 +166,25 @@ class _Aggregator:
             s_in, d_in, sd = src_in[mask], dst_in[mask], side[mask]
             prefix_side = np.where(s_in, SIDE_A, SIDE_B)
             internal = s_in & d_in
-            role = np.select([internal, sd == SIDE_EQUAL, sd == prefix_side],
-                             ['internal', 'symmetric', 'server'], 'client').astype(object)
+            role = np.select([internal, sd == SIDE_EQUAL, sd == SIDE_NONE, sd == prefix_side],
+                             ['internal', 'symmetric', 'undetermined', 'server'], 'client').astype(object)
             self.audit['internal_member_edges'] += int(internal.sum())
             rs = recv_side[mask]
             prefix_receiver = ((rs == SIDE_A) & s_in) | ((rs == SIDE_B) & d_in)
             table.add(protocol[mask], service[mask], role, values(mask, prefix_receiver))
             if self.detail is not None:
                 sp, dp, svc = sport[mask], dport[mask], service[mask]
-                prefix_port = np.where(internal, svc, np.where(s_in, sp, dp))
-                peer_port = np.where(internal, np.where(sd == SIDE_A, dp, sp), np.where(s_in, dp, sp))
+                # Internal: prefix_port is the service side when known, else canonical src.
+                known = internal & (sd != SIDE_NONE)
+                prefix_port = np.where(known, svc, np.where(internal, sp, np.where(s_in, sp, dp)))
+                peer_port = np.where(known, np.where(sd == SIDE_A, dp, sp),
+                                     np.where(internal, dp, np.where(s_in, dp, sp)))
+                svc_text = ['' if v == NO_PORT else v for v in svc.tolist()]
                 names = np.array(BASES, dtype=object)[basis[mask]]
                 proto = np.where(protocol[mask] == 6, 'tcp', 'udp')
                 self.detail.writerows(zip(
                     [prefix] * int(mask.sum()), frame.flow_id[mask], proto, prefix_port.tolist(),
-                    peer_port.tolist(), svc.tolist(), names, role, packets[mask].tolist(),
+                    peer_port.tolist(), svc_text, names, role, packets[mask].tolist(),
                     byte_counts[mask].tolist()))
 
 
@@ -289,7 +297,8 @@ def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_meth
     rule_record = {'path': str(Path(rule_path).expanduser().resolve()) if rule_path is not None
                    else 'configs/port-composition.yaml (default)',
                    'text': text, 'sha256': digest, 'rule': rule.as_dict(),
-                   'order': 'equal -> exactly one preferred -> lower tier -> smaller port'}
+                   'order': 'equal -> exactly one preferred (neither in first tier) -> lower tier -> '
+                            'same tier: TCP SYN receiver, else same_tier.otherwise'}
     return CompositionResult(dataset_id, run_name, selection_run, selection_method, aggregator.overall,
                              aggregator.prefixes, ks, rule, rule_record, bundle, dict(aggregator.audit))
 
@@ -316,12 +325,12 @@ def composition_rows(result: CompositionResult, prefix: str, table: Table):
         tail = [counts[name] for name in COUNTERS[3:]]
         if prefix == OVERALL:
             tail[COUNTERS.index('tcp_prefix_syn_receiver_flows') - 3] = ''
-        yield (*_ids(result, prefix), PROTOCOL_NAMES[protocol], port, role,
+        yield (*_ids(result, prefix), PROTOCOL_NAMES[protocol], '' if port == NO_PORT else port, role,
                cell[0], cell[1], cell[2], *(_share(v, t) for v, t in zip(cell[:3], totals)), *tail)
 
 
 def _top(collapsed: dict[tuple[int, int], list[int]], index: int, total: int) -> tuple[str, str]:
-    if not total:
+    if not total or not collapsed:
         return '', ''
     (protocol, port), cell = min(collapsed.items(), key=lambda kv: (-kv[1][index], kv[0]))
     return f'{PROTOCOL_NAMES[protocol]}/{port}', _share(cell[index], total)
@@ -330,14 +339,17 @@ def _top(collapsed: dict[tuple[int, int], list[int]], index: int, total: int) ->
 def summary_row(result: CompositionResult, prefix: str, table: Table):
     flows, packets, byte_total = (table.total(n) for n in ('flows', 'packets', 'bytes'))
     collapsed: dict[tuple[int, int], list[int]] = {}
-    by_protocol, by_role = {6: 0, 17: 0}, dict.fromkeys(ROLES, 0)
+    by_protocol, by_role, no_port = {6: 0, 17: 0}, dict.fromkeys(ROLES, 0), 0
     for (protocol, port, role), cell in table.cells.items():
-        merged = collapsed.setdefault((protocol, port), [0, 0, 0])
-        for i in range(3):
-            merged[i] += cell[i]
         by_protocol[protocol] += cell[0]
         if role:
             by_role[role] += cell[0]
+        if port == NO_PORT:  # undetermined: never a key, but counted in every share's denominator
+            no_port += cell[0]
+            continue
+        merged = collapsed.setdefault((protocol, port), [0, 0, 0])
+        for i in range(3):
+            merged[i] += cell[i]
     top = [*_top(collapsed, 0, flows), *_top(collapsed, 1, packets), *_top(collapsed, 2, byte_total)]
     overall = prefix == OVERALL
     length = '' if overall else ipaddress.ip_network(prefix).prefixlen
@@ -351,7 +363,8 @@ def summary_row(result: CompositionResult, prefix: str, table: Table):
         if result.ks_bundle is not None:
             ks_cells[3] = int(result.ks_bundle['stats'][prefix]['flow_count']) == flows
     return (*_ids(result, prefix), length, flows, packets, byte_total, len(collapsed), *top,
-            _share(by_protocol[6], flows), _share(by_protocol[17], flows), *roles, *ks_cells)
+            _share(by_protocol[6], flows), _share(by_protocol[17], flows), *roles,
+            _share(no_port, flows), *ks_cells)
 
 
 def _overall_digest(result: CompositionResult) -> str:
@@ -438,8 +451,11 @@ def run_bundle(root: Path, dataset_id: str, run_name: str | None, output_dir: Pa
                 'flows': 'canonical bidirectional IPv4 TCP/UDP flows, identical to flow-size KS',
                 'packets': 'canonical packet_count', 'bytes': 'canonical byte_count (frame orig_len total)',
                 'membership': 'native prefix, IPv4 src_ip OR dst_ip; a flow with both endpoints inside counts once',
+                'service_port': 'blank when undetermined (same tier, no deciding TCP SYN receiver)',
                 'prefix_role': 'internal (both endpoints in prefix) > symmetric (equal ports) > '
-                               'server (prefix-side port is service port) > client',
+                               'undetermined (no service port) > server (prefix-side port is service '
+                               'port) > client',
+                'top_keys': 'most frequent determined (protocol, service_port); shares use all flows',
                 'tcp_syn': 'from initial_syn_receiver_* (observed plain SYN only)',
                 'shares': 'divided by the prefix (or Overall) total; integer sums equal the totals',
             },

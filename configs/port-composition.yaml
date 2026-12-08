@@ -1,7 +1,8 @@
 # Service-port rule for per-prefix port composition (mawi_global_analysis.service_port).
-# Dataset-independent: only the two transport ports of a flow are used.
+# Dataset-independent: only the two transport ports of a flow (and, for TCP,
+# which endpoint received an observed plain SYN) are used.
 # Order: equal ports -> exactly one preferred port (only if neither port is in the
-# first tier) -> lower tier -> smaller number.
+# first tier) -> lower tier -> same tier: SYN receiver's port, else `otherwise`.
 service_port:
   # Services that commonly listen on a high port; without this list the tier
   # rule could pick the peer's ephemeral port (e.g. 51820 is in 49152-65535).
@@ -11,3 +12,7 @@ service_port:
     - [0, 1023]
     - [1024, 49151]
     - [49152, 65535]
+  # Both ports in the same tier: the port number cannot tell the service side.
+  same_tier:
+    tcp_syn_receiver: true      # TCP with an observed plain SYN: the receiver's port
+    otherwise: undetermined     # undetermined (no service port) or lower_port (smaller port)

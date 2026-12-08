@@ -140,8 +140,11 @@ plus a per-prefix summary, reusing the KS aggregation through its new
 `analyze_run(extra_columns=..., on_chunk=...)` hook (KS output unchanged on the
 synthetic tests). `--ks-bundle` takes the run and selection run from a KS output
 and stops on any total mismatch. The service-port rule lives in
-`mawi_global_analysis.service_port`. Synthetic tests only
-(`tests/test_port_composition.py`); not yet run on 202604081400. Classification
+`mawi_global_analysis.service_port`. A v1 run on 202604081400 (2026-12-08)
+matched KS n for all three selections, but 39.5% of Overall flows fell to the
+same-tier smaller-port fallback; schema v2 now decides same-tier flows by the
+TCP SYN receiver or leaves them undetermined. v2 is tested on synthetic data
+only and has not been rerun on 202604081400. Classification
 and figures are a later phase. See [the guide](../guide/port-composition.md).
 
 ## Verification and evidence
