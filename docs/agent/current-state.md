@@ -14,6 +14,18 @@ and unique targets 2 for `syn_to_rst`. See the
 [execution runbook](../guide/real-data-execution-runbook.md) for preparation
 and storage boundaries.
 
+## CAIDA ingest (2026-12-08)
+
+CAIDA 2024-07-18 19:00 UTC (160 GB, Ethernet, header-only, ~59 Gbps) carries ~29%
+of packets in MPLS. `scripts/decap_mpls.py` (`mpls-decap-v1`) strips label stacks
+in front of IPv4/IPv6 before `run_pipeline.py`, so flows and Aguri3 see the same
+packets with no pipeline/BPF/config change. `flow.py` now counts capture-truncated
+frames that dpkt cannot decode at the Ethernet layer as
+`capture_truncated_undecodable`. Window length and memory (≈1 KB per flow, 61 GiB
+lab PC) are still open. See [the CAIDA ingest guide](../guide/caida-ingest.md);
+do not use `extract_capture_window.py` on header-only traces (it overwrites the
+original length).
+
 ## Removed workflows (2026-12-08)
 
 Unused by the thesis analysis and removed with their tests: the DITL one-packet
