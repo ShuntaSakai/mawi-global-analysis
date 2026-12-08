@@ -478,6 +478,11 @@ def _decode_packet(
     try:
         ethernet = dpkt.ethernet.Ethernet(frame)
     except (dpkt.dpkt.Error, ValueError, IndexError) as exc:
+        # A snaplen cut inside an MPLS label stack or pseudowire payload (seen
+        # in header-only CAIDA traces) cannot reach IP/TCP/UDP. Count it like
+        # other capture-truncated records; an untruncated frame stays fatal.
+        if capture_truncated:
+            return _CAPTURE_TRUNCATED_UNDECODABLE
         raise PcapParseError(
             f"malformed Ethernet frame at packet {packet_index}"
         ) from exc

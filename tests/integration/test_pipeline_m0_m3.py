@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import yaml
 
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.io import load_run
@@ -113,7 +114,10 @@ def test_dataset_dry_run_never_downloads_a_trace(tmp_path: Path, monkeypatch) ->
 def test_pcap_filter_is_required_only_for_selection_stages(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     config = tmp_path / "unfiltered.yaml"
-    config.write_text(CONFIG_PATH.read_text().replace('["-f", "ip and (tcp or udp)"]', "[]"))
+    data = yaml.safe_load(CONFIG_PATH.read_text())
+    assert data["aguri"]["options"] == ["-f", "ip and (tcp or udp)"]
+    data["aguri"]["options"] = []
+    config.write_text(yaml.safe_dump(data, sort_keys=False))
     for flags in ((), ("--from", "prefixes", "--to", "prefixes"), ("--from", "membership")):
         with pytest.raises(ValueError, match="aguri.options"):
             pipeline.run_pipeline(_args("--config", str(config), "--dry-run", *flags))

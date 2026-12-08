@@ -184,3 +184,45 @@ def test_capture_truncated_inside_packet_record_is_fatal(tmp_path: Path) -> None
 
     with pytest.raises(PcapParseError, match="truncated"):
         parse_pcap(truncated, timeout=None)
+
+
+# CAIDA 2024-07-18 sample packet 350: four MPLS labels, a zero pseudowire
+# control word, then the snaplen cut (caplen 34, original length 647).
+_MPLS_PSEUDOWIRE_CUT = bytes.fromhex(
+    "40dead97e59bf07cc728aa5d8847c91b54fe08f744fe7ff014ffe8ebf50000000000"
+)
+
+
+def _write_classic_pcap(path: Path, records: list[tuple[bytes, int]]) -> None:
+    data = struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 262144, 1)
+    for index, (frame, original_length) in enumerate(records):
+        data += struct.pack("<IIII", 1, index, len(frame), original_length) + frame
+    path.write_bytes(data)
+
+
+def _ethernet_ipv4_tcp() -> bytes:
+    tcp = dpkt.tcp.TCP(sport=40000, dport=443, flags=dpkt.tcp.TH_SYN)
+    ip = dpkt.ip.IP(src=bytes([192, 0, 2, 1]), dst=bytes([198, 51, 100, 1]), p=6, data=tcp)
+    ip.len = len(bytes(ip))
+    return bytes(dpkt.ethernet.Ethernet(src=b"\x00" * 6, dst=b"\x01" * 6, data=ip))
+
+
+def test_capture_truncated_mpls_pseudowire_frame_is_skipped(tmp_path: Path) -> None:
+    from mawi_global_analysis.flow import parse_pcap_with_provenance
+
+    capture = tmp_path / "mpls_cut.pcap"
+    tcp_frame = _ethernet_ipv4_tcp()
+    _write_classic_pcap(capture, [(_MPLS_PSEUDOWIRE_CUT, 647), (tcp_frame, len(tcp_frame))])
+
+    result = parse_pcap_with_provenance(capture, timeout=None)
+
+    assert len(result.rows) == 1
+    assert result.skipped_packet_counts == {"capture_truncated_undecodable": 1}
+
+
+def test_untruncated_undecodable_ethernet_frame_stays_fatal(tmp_path: Path) -> None:
+    capture = tmp_path / "mpls_whole.pcap"
+    _write_classic_pcap(capture, [(_MPLS_PSEUDOWIRE_CUT, len(_MPLS_PSEUDOWIRE_CUT))])
+
+    with pytest.raises(PcapParseError, match="malformed Ethernet frame at packet 1"):
+        parse_pcap(capture, timeout=None)
