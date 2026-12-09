@@ -1,5 +1,7 @@
 """Remove MPLS label stacks in front of IPv4/IPv6 from a classic Ethernet PCAP.
 
+Preserve the input record's original length, including MPLS label bytes.
+
 Example (CAIDA, first minute only, gzip output):
 
     uv run python scripts/decap_mpls.py \\

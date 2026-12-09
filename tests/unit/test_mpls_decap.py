@@ -80,7 +80,7 @@ def _sample(tmp_path: Path) -> tuple[Path, list[bytes]]:
     return source, frames
 
 
-def test_labels_before_ip_are_removed_and_lengths_shrink(tmp_path: Path) -> None:
+def test_labels_before_ip_are_removed_but_original_lengths_preserved(tmp_path: Path) -> None:
     source, frames = _sample(tmp_path)
     output = tmp_path / "out" / "decap.pcap"
 
@@ -95,7 +95,10 @@ def test_labels_before_ip_are_removed_and_lengths_shrink(tmp_path: Path) -> None
         PSEUDOWIRE_CUT,
         frames[5],
     ]
-    assert [r[3] for r in records] == [1514, 1522 - 8, 600 - 16, 90 - 4, 647, 80]
+    assert [len(r[2]) for r in records] == [len(frame) - removed for frame, removed in
+                                           zip(frames, (0, 8, 16, 4, 0, 0), strict=True)]
+    assert [r[3] for r in records] == [1514, 1522, 600, 90, 647, 80]
+    assert sum(r[3] for r in records) == sum(r[3] for r in _read(source))
     assert [(r[0], r[1]) for r in records] == [(10, 0), (10, 1), (11, 2), (11, 3), (12, 4), (12, 5)]
     assert (manifest.mpls_to_ipv4, manifest.mpls_to_ipv6) == (2, 1)
     assert manifest.mpls_other_payload_unchanged == 1
@@ -105,7 +108,8 @@ def test_labels_before_ip_are_removed_and_lengths_shrink(tmp_path: Path) -> None
     assert manifest.source_sha256 == sha256_file(source)
     assert manifest.output_sha256 == sha256_file(output)
     saved = json.loads((output.parent / "decap.pcap.mpls_decap.json").read_text())
-    assert saved["packets_written"] == 6 and saved["tool_version"] == "mpls-decap-v1"
+    assert saved["packets_written"] == 6 and saved["tool_version"] == "mpls-decap-v2"
+    assert saved["original_length_policy"] == "preserve_input_origlen_including_mpls"
 
 
 def test_decapsulated_reverse_direction_joins_the_plain_flow(tmp_path: Path) -> None:
@@ -119,8 +123,11 @@ def test_decapsulated_reverse_direction_joins_the_plain_flow(tmp_path: Path) -> 
 
     syn_flow = flows[(40000, 443)]
     assert syn_flow["packet_count"] == 2
-    assert syn_flow["frame_byte_count"] == 1514 + 1522 - 8
-    assert (40001, 80) in flows
+    assert syn_flow["frame_byte_count"] == syn_flow["byte_count"] == 1514 + 1522
+    assert (syn_flow["bytes_from_src"], syn_flow["bytes_from_dst"]) == (1514, 1522)
+    assert syn_flow["ip_byte_count"] == 120
+    assert flows[(40001, 80)]["byte_count"] == 600
+    assert flows[(40001, 80)]["ip_byte_count"] == 64
     assert result.skipped_packet_counts == {"capture_truncated_undecodable": 2}
 
 

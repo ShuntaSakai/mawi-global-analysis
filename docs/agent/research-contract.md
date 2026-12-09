@@ -18,6 +18,10 @@ provenance updates where applicable.
   `frame_byte_count`: the sum of PCAP/PCAPNG record original lengths
   (`orig_len`), including link headers; FCS presence depends on the capture.
   MAWI removes payloads, so captured lengths are not used.
+  For MPLS-derived analysis captures (`mpls-decap-v2`), the source record's
+  original length is preserved including MPLS label bytes; only the stored
+  frame and captured length are rewritten to expose the inner IP header.
+  Regenerate v1-derived captures and dependent results from the original input.
 - `ip_byte_count` sums the declared IP length (IPv4 Total Length, IPv6 40 +
   Payload Length). A TCP/UDP packet whose declared IP length is shorter than
   its IP header or exceeds the original frame after the Ethernet/VLAN/MPLS

@@ -22,19 +22,24 @@ MAWI と同じ選定・KS 解析を CAIDA のトレースへ適用する前処�
 Aguri3 と BPF `ip and (tcp or udp)` は MPLS を見ない。両者の対象パケットを
 そろえるため、パイプラインの前に `scripts/decap_mpls.py` でラベルを外す。
 パイプライン・Aguri3・BPF・設定は変えないので、MAWI の設定ハッシュ
-（`ba9e46…`）とキャッシュはそのまま使える。
+（`ba9e46…`）と MAWI のキャッシュはそのまま使える。
 
-`mawi_global_analysis.mpls_decap`（`mpls-decap-v1`）の規則：
+`mawi_global_analysis.mpls_decap`（`mpls-decap-v2`）の規則：
 
 - EtherType 0x8847/0x8848 のフレームはラベルを bottom-of-stack まで読み、
   次の 4 bit が 4 なら 0x0800、6 なら 0x86DD に書き換えてラベルを除く。
-  記録長と元の長さからラベル分（4 B × 段数）を引く（ラベルが無い場合のフレーム長）。
+  記録長（caplen）だけからラベル分（4 B × 段数）を引く。元の長さ（orig_len）は
+  MPLS ラベル込みの観測時の値を維持し、フローおよび Aguri3 のバイト数に使う。
+  出力は解析用の派生 PCAP であり、ラベル除去後の実際のフレーム長を表すものではない。
 - 擬似回線（制御ワード・内側 Ethernet）やスタック途中で切れたフレーム、
   MPLS 以外のフレームは変更しない。タイムスタンプ・分解能・順序・元の長さは保つ。
 - `--start`/`--end`（`[start, end)`）で同時に時間範囲を切り出せる。
   `--stop-at-end` は時刻順のトレースでのみ使い、そのときも入力全体のハッシュは取る。
 - `<output>.mpls_decap.json` に入出力の SHA-256 と件数（IPv4/IPv6 へ変換、
-  変更なし、ラベル段数別）を書く。既存ファイルは上書きしない。
+  変更なし、ラベル段数別）と `original_length_policy` を書く。既存ファイルは上書きしない。
+- v1 で生成した CAIDA の派生 PCAP は元の入力から v2 で再生成すること。
+  v1 由来のフロー・選定・KS 結果は v2 と混用しない。入力ハッシュが変わるため、
+  新しい PCAP に対するキャッシュの識別も変わる。元の CAIDA PCAP は変更しない。
 
 既存の `scripts/extract_capture_window.py` は dpkt の writer で書き出すため、
 **元の長さを記録長で上書きしてしまう**。ヘッダのみのトレースでは使わないこと。

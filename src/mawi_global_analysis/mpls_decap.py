@@ -12,12 +12,14 @@ Rules, per record of a classic PCAP with Ethernet link type:
 
 * EtherType 0x8847/0x8848: walk the label stack to the bottom-of-stack bit.
   If the next nibble is 4 or 6, drop the labels, set EtherType 0x0800 or
-  0x86DD, and subtract the removed label bytes from both the captured and the
-  original length (the frame length as if it had not been labelled).
+  0x86DD, and subtract the removed label bytes only from the captured length.
+  Preserve the source record's original length (including MPLS) for traffic
+  volume accounting. The output is a derived analysis capture, not a record
+  of the actual unlabelled wire frame.
 * Any other MPLS payload (pseudowire control word, inner Ethernet), a stack
   cut by the snaplen, and every non-MPLS frame are written unchanged.
 * Record timestamps, their resolution, record order and the original length
-  of unchanged records are preserved.  An optional ``[start, end)`` window
+  of all records are preserved.  An optional ``[start, end)`` window
   keeps only records inside it.
 
 Only the standard library is used on the per-packet path for throughput.
@@ -37,7 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
-TOOL_VERSION = "mpls-decap-v1"
+TOOL_VERSION = "mpls-decap-v2"
 ETHERNET_LINKTYPE = 1
 ETHERNET_HEADER_BYTES = 14
 MPLS_ETHERTYPES = (b"\x88\x47", b"\x88\x48")
@@ -63,6 +65,7 @@ class MplsDecapManifest:
     """Provenance and counts recorded next to one decapsulated capture."""
 
     tool_version: str
+    original_length_policy: str
     source_capture_path: str
     source_sha256: str
     output_path: str
@@ -203,6 +206,7 @@ def decap_mpls(
         os.replace(temporary_capture, destination)
         manifest = MplsDecapManifest(
             tool_version=TOOL_VERSION,
+            original_length_policy="preserve_input_origlen_including_mpls",
             source_capture_path=str(source),
             source_sha256=source_hasher.digest.hexdigest(),
             output_path=str(destination),
@@ -291,7 +295,7 @@ def _decap_stream(
                     frame = frame[:12] + (IPV4_ETHERTYPE if version == 4 else IPV6_ETHERTYPE) \
                         + frame[offset:]
                     caplen -= removed
-                    origlen -= removed
+                    # Preserve observed frame bytes for canonical flows and Aguri3.
                     raw_header = record.pack(seconds, fraction, caplen, origlen)
                     counts["mpls_to_ipv4" if version == 4 else "mpls_to_ipv6"] += 1
                     counts["label_bytes_removed"] += removed
