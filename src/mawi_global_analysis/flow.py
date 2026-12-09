@@ -555,20 +555,31 @@ class _FlowAccumulatorParseResult:
 
     flows: list[_FlowAccumulator]
     skipped_packet_counts: dict[str, int]
+    # Only with ``record_indices``: the record index that created each flow
+    # (aligned with ``flows``) and the first record index of each skip reason.
+    first_record_indices: list[int] | None = None
+    skip_first_record_indices: dict[str, int] | None = None
 
 
 def parse_pcap_accumulators_with_provenance(
     path: Path,
     timeout: float | None,
     protocols: tuple[int, ...] = SUPPORTED_PROTOCOLS,
+    record_indices: Iterator[int] | None = None,
 ) -> _FlowAccumulatorParseResult:
     """Aggregate an Ethernet PCAP without materializing canonical row dictionaries.
 
     When enabled, an inactivity gap strictly greater than ``timeout`` starts a
     new instance of the same normalized 5-tuple.
+
+    ``record_indices`` (used by partitioned flow generation) yields, for every
+    record of this capture in order, its 1-based index in the original capture.
+    It must yield exactly one index per record; the aggregation is unchanged.
     """
     if timeout is not None and timeout <= 0:
         raise ValueError("inactive flow timeout must be greater than zero")
+    if record_indices is not None and timeout is not None:
+        raise ValueError("record_indices requires timeout=None (creation-ordered output)")
     selected_protocols = frozenset(protocols)
     if not selected_protocols or not selected_protocols <= frozenset(SUPPORTED_PROTOCOLS):
         raise ValueError("protocols must select one or more supported transports")
@@ -578,6 +589,8 @@ def parse_pcap_accumulators_with_provenance(
     completed_flows: list[_FlowAccumulator] = []
     skipped_packet_counts: dict[str, int] = {}
     next_flow_id = 1
+    first_record_indices: list[int] | None = None if record_indices is None else []
+    skip_first_record_indices: dict[str, int] = {}
 
     try:
         with _open_capture(capture_path) as capture:
@@ -602,6 +615,14 @@ def parse_pcap_accumulators_with_provenance(
 
             for packet_index, packet in enumerate(packets, start=1):
                 timestamp, frame, captured_length, original_length = packet
+                if record_indices is None:
+                    record_index = packet_index
+                else:
+                    record_index = next(record_indices, None)
+                    if record_index is None:
+                        raise PcapParseError(
+                            f"record index stream ended before packet {packet_index}"
+                        )
                 decoded = _decode_packet(
                     frame,
                     packet_index,
@@ -609,6 +630,9 @@ def parse_pcap_accumulators_with_provenance(
                     original_length=original_length,
                 )
                 if isinstance(decoded, _IpLengthExceedsOriginalFrame):
+                    skip_first_record_indices.setdefault(
+                        "ip_length_exceeds_original_frame", record_index
+                    )
                     skipped_packet_counts["ip_length_exceeds_original_frame"] = (
                         skipped_packet_counts.get("ip_length_exceeds_original_frame", 0)
                         + 1
@@ -618,6 +642,9 @@ def parse_pcap_accumulators_with_provenance(
                     decoded, _CaptureTruncatedUndecodable
                 ):
                     if isinstance(decoded, _CaptureTruncatedUndecodable):
+                        skip_first_record_indices.setdefault(
+                            "capture_truncated_undecodable", record_index
+                        )
                         skipped_packet_counts["capture_truncated_undecodable"] = (
                             skipped_packet_counts.get(
                                 "capture_truncated_undecodable", 0
@@ -666,6 +693,8 @@ def parse_pcap_accumulators_with_provenance(
                     )
                     active_flows[key] = flow
                     next_flow_id += 1
+                    if first_record_indices is not None:
+                        first_record_indices.append(record_index)
                 flow.add_packet(
                     timestamp=timestamp,
                     packet_src_ip=src_ip,
@@ -680,11 +709,17 @@ def parse_pcap_accumulators_with_provenance(
     except (OSError, EOFError, gzip.BadGzipFile) as exc:
         raise PcapParseError(f"unreadable PCAP: {capture_path}: {exc}") from exc
 
+    if record_indices is not None and next(record_indices, None) is not None:
+        raise PcapParseError("record index stream is longer than the capture")
     completed_flows.extend(active_flows.values())
     active_flows.clear()
     return _FlowAccumulatorParseResult(
         flows=completed_flows,
         skipped_packet_counts=skipped_packet_counts,
+        first_record_indices=first_record_indices,
+        skip_first_record_indices=(
+            skip_first_record_indices if record_indices is not None else None
+        ),
     )
 
 

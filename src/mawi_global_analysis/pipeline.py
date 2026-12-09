@@ -30,22 +30,19 @@ from mawi_global_analysis.flow import capture_start_timestamp
 from mawi_global_analysis.flow_stage import FLOW_COLUMNS, FLOW_SCHEMA_VERSION, run_flow_stage
 from mawi_global_analysis.hashing import flow_fingerprint, sha256_file, stable_json_hash
 from mawi_global_analysis.manifests import RunManifest
-from mawi_global_analysis.membership import MEMBERSHIP_COLUMNS, build_membership
+from mawi_global_analysis.membership import MEMBERSHIP_COLUMNS
 from mawi_global_analysis.models import InputContext
 from mawi_global_analysis.prefix import (
     CORRECTED_LEDGER_COLUMNS,
     run_corrected_prefix_stage,
 )
-from mawi_global_analysis.scan_labels import (
-    FLOW_LABEL_COLUMNS,
-    build_flow_labels,
-    build_pre_m5_flow_labels,
-)
-from mawi_global_analysis.scan_windows import (
-    SCAN_SUMMARY_COLUMNS,
-    SCAN_WINDOW_COLUMNS,
-    build_source_scan_summary,
-    build_source_scan_windows,
+from mawi_global_analysis.scan_labels import FLOW_LABEL_COLUMNS
+from mawi_global_analysis.scan_windows import SCAN_SUMMARY_COLUMNS, SCAN_WINDOW_COLUMNS
+from mawi_global_analysis.streaming_stages import (
+    scan_labels_match_flows,
+    write_membership,
+    write_scan_labels,
+    write_scan_statistics,
 )
 
 
@@ -263,7 +260,19 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 forced = stage in effective_forced_stages
                 flow_cache = _inspect_flow_cache(context, config)
                 was_cached = flow_cache[0] and not forced
-                flows_path = run_flow_stage(context, config, force=forced)
+                if getattr(args, "flow_partitions", None) is None:
+                    flows_path = run_flow_stage(context, config, force=forced)
+                else:
+                    from mawi_global_analysis.flow_partition import run_partitioned_flow_stage
+
+                    flows_path = run_partitioned_flow_stage(
+                        context,
+                        config,
+                        force=forced,
+                        partitions=args.flow_partitions,
+                        workers=getattr(args, "flow_workers", None),
+                        scratch_dir=getattr(args, "flow_scratch", None),
+                    )
                 artifacts["flows"] = flows_path
                 manifest.record_stage("flows", "reused" if was_cached else "completed")
                 flow_metadata = {
@@ -1044,27 +1053,8 @@ def _valid_csv_artifact(
 
 
 def _write_membership(flows_path: Path, prefixes_path: Path, output_path: Path) -> None:
-    membership = build_membership(pd.read_csv(flows_path), pd.read_csv(prefixes_path))
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            newline="",
-            dir=output_path.parent,
-            prefix=f".{output_path.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as output:
-            temporary_path = Path(output.name)
-            membership.to_csv(output, index=False)
-            output.flush()
-            os.fsync(output.fileno())
-        temporary_path.replace(output_path)
-    finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+    """Write ``build_membership`` rows for all flows, reading them in chunks."""
+    write_membership(flows_path, prefixes_path, output_path)
 
 
 def _write_scan_statistics(
@@ -1075,20 +1065,18 @@ def _write_scan_statistics(
     windows_path: Path,
     summary_path: Path,
 ) -> None:
-    flows = pd.read_csv(flows_path)
     capture_start = capture_start_timestamp(capture_path)
     if capture_start is None:
         capture_start = 0.0
-    windows = build_source_scan_windows(
-        flows,
+    write_scan_statistics(
+        flows_path,
         dataset_id,
         config.scan.window_size_seconds,
         config.scan.window_step_seconds,
         capture_start,
+        windows_path,
+        summary_path,
     )
-    summary = build_source_scan_summary(flows, dataset_id)
-    _write_dataframe_atomically(windows, windows_path)
-    _write_dataframe_atomically(summary, summary_path)
 
 
 def _find_reusable_scan_stats(
@@ -1134,12 +1122,7 @@ def _write_scan_labels(
     config: ExperimentConfig,
     output_path: Path,
 ) -> None:
-    flows = pd.read_csv(flows_path)
-    if config.scan.strict.enabled or config.scan.broad.enabled:
-        labels = build_flow_labels(flows, pd.read_csv(scan_windows_path), config)
-    else:
-        labels = build_pre_m5_flow_labels(flows, config)
-    _write_dataframe_atomically(labels, output_path)
+    write_scan_labels(flows_path, scan_windows_path, config, output_path)
 
 
 def _valid_scan_label_artifact(
@@ -1157,7 +1140,11 @@ def _valid_scan_label_artifact(
         path, artifact.get("row_count"), FLOW_LABEL_COLUMNS
     ):
         return False
-    try:
+    thresholded = config.scan.strict.enabled or config.scan.broad.enabled
+    chunked = scan_labels_match_flows(path, flows_path, thresholded=thresholded)
+    if chunked is not None:
+        return chunked
+    try:  # non-integer flow_id: the original whole-table check
         labels = pd.read_csv(path)
         flows = pd.read_csv(flows_path, usecols=["flow_id"])
     except (OSError, ValueError, pd.errors.ParserError):
@@ -1355,4 +1342,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--redownload", action="store_true")
+    parser.add_argument(
+        "--flow-partitions", type=int, metavar="N",
+        help="generate flows in N IP-pair partitions in parallel (no-timeout only); "
+             "output is byte-identical to the default single process",
+    )
+    parser.add_argument(
+        "--flow-workers", type=int, metavar="W",
+        help="parallel processes for --flow-partitions (default: min(N, CPUs))",
+    )
+    parser.add_argument(
+        "--flow-scratch", type=Path, metavar="DIR",
+        help="new directory for partitions (default: next to the flow cache; deleted afterwards)",
+    )
     return parser
