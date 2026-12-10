@@ -16,6 +16,7 @@ from mawi_global_analysis.flow_partition import (
     build_partitioned_flows,
     combine_skipped_counts,
     iter_record_indices,
+    parse_partition,
     partition_capture,
     partition_of,
 )
@@ -120,6 +121,31 @@ def test_repository_fixtures_are_byte_identical(tmp_path: Path, fixture: str) ->
         workers=2, protocols=PROTOCOLS)
     assert output.read_bytes() == expected
     assert json.dumps(skips) == json.dumps(expected_skips)
+
+
+def test_parsed_partition_inputs_are_deleted_unless_scratch_is_kept(tmp_path: Path) -> None:
+    """Deleting a parsed partition's files frees scratch space without changing rows."""
+    capture = tmp_path / "mixed.pcap.gz"
+    _mixed_capture(capture, 800, seed=17)
+    partition_capture(capture, tmp_path / "parts", 3)
+    pcap = tmp_path / "parts" / "part-0001.pcap.gz"
+    index = tmp_path / "parts" / "part-0001.idx.gz"
+
+    kept = parse_partition(pcap, index, tmp_path / "kept.csv", PROTOCOLS)
+    assert pcap.exists() and index.exists()
+    deleted = parse_partition(pcap, index, tmp_path / "deleted.csv", PROTOCOLS, delete_inputs=True)
+    assert not pcap.exists() and not index.exists()
+    assert deleted == kept
+    assert (tmp_path / "deleted.csv").read_bytes() == (tmp_path / "kept.csv").read_bytes()
+
+    expected, _ = _single_process(capture, tmp_path / "single.csv")
+    output = tmp_path / "partitioned.csv"
+    build_partitioned_flows(capture, output, scratch_dir=tmp_path / "scratch", partitions=3,
+                            workers=2, protocols=PROTOCOLS, keep_scratch=True)
+    assert output.read_bytes() == expected
+    assert sorted(p.name for p in (tmp_path / "scratch" / "partitions").glob("part-*")) == [
+        f"part-{i:04d}.{kind}" for i in range(3) for kind in ("idx.gz", "pcap.gz")
+    ]
 
 
 def test_partitions_keep_record_order_and_original_indices(tmp_path: Path) -> None:

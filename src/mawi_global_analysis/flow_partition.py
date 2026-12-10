@@ -236,9 +236,19 @@ def iter_record_indices(path: Path) -> Iterator[int]:
 
 
 def parse_partition(
-    capture_path: Path, index_path: Path, output_csv: Path, protocols: tuple[int, ...]
+    capture_path: Path,
+    index_path: Path,
+    output_csv: Path,
+    protocols: tuple[int, ...],
+    *,
+    delete_inputs: bool = False,
 ) -> dict:
-    """Aggregate one partition and write its rows with their creating record index."""
+    """Aggregate one partition and write its rows with their creating record index.
+
+    With ``delete_inputs`` the partition's capture and index files are removed
+    once its rows are written, so the scratch space held by partitions shrinks
+    as workers finish (the rows are unchanged).
+    """
     from mawi_global_analysis.flow import parse_pcap_accumulators_with_provenance
     from mawi_global_analysis.flow_stage import FLOW_COLUMNS, _add_observed_pattern
 
@@ -253,6 +263,9 @@ def parse_partition(
             row = _add_observed_pattern(flow.as_row())
             row[FIRST_RECORD_COLUMN] = first_record
             writer.writerow(row)
+    if delete_inputs:
+        Path(capture_path).unlink()
+        Path(index_path).unlink()
     return {
         "row_count": len(result.flows),
         "skipped_packet_counts": result.skipped_packet_counts,
@@ -329,7 +342,11 @@ def build_partitioned_flows(
             for i in range(manifest.partitions)
         ]
         with ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn")) as pool:
-            futures = [pool.submit(parse_partition, pcap, idx, out, protocols) for pcap, idx, out in jobs]
+            futures = [
+                pool.submit(parse_partition, pcap, idx, out, protocols,
+                            delete_inputs=not keep_scratch)
+                for pcap, idx, out in jobs
+            ]
             results = [future.result() for future in futures]
         descriptor, temporary_name = tempfile.mkstemp(
             dir=output_csv.parent, prefix=f".{output_csv.name}.", suffix=".tmp")
