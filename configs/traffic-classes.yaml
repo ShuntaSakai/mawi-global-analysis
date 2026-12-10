@@ -20,6 +20,13 @@ classes:
     udp: [51820, 1194, 500, 4500, 1701]
   - name: ntp
     udp: [123]
+  - name: realtime
+    tcp: [3478, 5349, 5060, 5061]
+    udp: [3478, 5349, 5060, 5061]
+  - name: file_transfer
+    tcp: [20, 21, 139, 445, 873]
+  - name: database
+    tcp: [3306, 5432, 6379, 27017]
 wellknown_max: 1023
 # A prefix's dominant class needs at least this flow share; otherwise `mixed`.
 dominant_min_share: 0.5

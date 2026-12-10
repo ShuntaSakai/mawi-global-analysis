@@ -223,5 +223,9 @@ class needs `dominant_min_share`, else `mixed`. `many_ports_syn` is a prefix-lev
 observed-pattern marker with configurable thresholds (distinct keys, top key share,
 prefix-side SYN sender share, one-packet share); it states no intent and does not
 change the class composition. Classification reads only a hash-verified
-port-composition-v2 bundle and the KS bundle it was matched to. See
-[the traffic class guide](../guide/traffic-class.md). See [the port composition guide](../guide/port-composition.md).
+port-composition-v2 bundle and the KS bundle it was matched to. Phase 1 adds
+`realtime`, `file_transfer`, and `database` as service candidates inferred from
+the saved protocol and service port. Service candidates do not identify the
+actual application protocol. Additional communication behavior analysis is a
+separate future phase. See [the traffic class guide](../guide/traffic-class.md)
+and [the port composition guide](../guide/port-composition.md).

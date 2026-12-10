@@ -140,16 +140,19 @@ FLOWS = [
 
 @pytest.fixture
 def saved(tmp_path):
-    root = tmp_path / 'source'
-    run = root / 'results/fixture/baseline'
-    cache = root / 'data/fixture/processed/flows/cache'
+    return _save_run(tmp_path / 'source', 'fixture', FLOWS, (A, B))
+
+
+def _save_run(root, dataset, flow_specs, prefixes):
+    run = root / 'results' / dataset / 'baseline'
+    cache = root / 'data' / dataset / 'processed/flows/cache'
     run.mkdir(parents=True)
     cache.mkdir(parents=True)
     text = (ROOT / 'configs/baseline.yaml').read_text()
     cfg = load_config(ROOT / 'configs/baseline.yaml')
-    ledger = build_corrected_prefix_ledger(pd.DataFrame({'src_prefix': [A, B], 'dst_prefix': ['*', '*']}), cfg)
+    ledger = build_corrected_prefix_ledger(pd.DataFrame({'src_prefix': list(prefixes), 'dst_prefix': '*'}), cfg)
     rows = []
-    for i, (src, sport, dst, dport, proto, packets, syn) in enumerate(FLOWS):
+    for i, (src, sport, dst, dport, proto, packets, syn) in enumerate(flow_specs):
         row = dict.fromkeys(FLOW_COLUMNS, 0)
         row.update(flow_id=f'f{i}', ip_version=6 if ':' in src else 4, protocol=proto,
                    src_ip=src, src_port=sport, dst_ip=dst, dst_port=dport, packet_count=packets,
@@ -175,7 +178,7 @@ def saved(tmp_path):
     fm = cache / 'flow_manifest.json'
     fm.write_text(json.dumps(dict(input_sha256=sha, fingerprint=fp, row_count=len(flows),
                                   flow_config=flow_generation_config(cfg), schema_version=FLOW_SCHEMA_VERSION)))
-    manifest = dict(status='success', dataset_id='fixture', evidence_level='synthetic_fixture',
+    manifest = dict(status='success', dataset_id=dataset, evidence_level='synthetic_fixture',
                     input={'sha256': sha}, config={'text': text, 'hash': hashlib.sha256(text.encode()).hexdigest()},
                     artifacts=artifacts, cache={'flows': {'fingerprint': fp, 'manifest_path': str(fm.relative_to(root))}})
     (run / 'run_manifest.json').write_text(json.dumps(manifest))

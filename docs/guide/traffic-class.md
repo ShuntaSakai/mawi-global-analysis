@@ -17,22 +17,49 @@
 - 対応表はこの研究で使うクラスだけを手で書いたもので、IANAの登録簿ではない。同じ（プロトコル, ポート）を
   2つのクラスに書くと停止する。`mixed` と3つの予備クラスの名前は使えない。
 - 1パケットのフローの割合は、KS出力の `frequencies.csv`（packet_count=1 の度数）から計算する。
-- 図に描けるクラスは、予備の3つを除いて8つまで（色を自動生成しないため）。
+
+### Phase 1 のサービス候補
+
+既存の `web`、`quic`、`dns`、`mail`、`remote`、`vpn`、`ntp` に次の3クラスを加え、
+名前付き10クラスと予備3クラスの計13クラスを使う。
+
+| クラス | TCP | UDP | ポートの選定根拠 |
+| --- | --- | --- | --- |
+| `realtime` | 3478, 5349, 5060, 5061 | 3478, 5349, 5060, 5061 | STUN/TURN（3478・5349）、SIP/SIPS（5060・5061） |
+| `file_transfer` | 20, 21, 139, 445, 873 | — | FTPデータ・制御（20・21）、SMB関連（139・445）、rsync（873） |
+| `database` | 3306, 5432, 6379, 27017 | — | MySQL（3306）、PostgreSQL（5432）、Redis（6379）、MongoDB（27017） |
+
+ポートをサービス候補の手掛かりにする。別用途でのポート使用や非標準ポートでの通信もあるため、
+対応表だけで実際のアプリケーションプロトコルを特定することはできない。Teams・Zoomなどの製品固有ポートは表の対象外。
+ポートの参考資料は [IANA登録簿](https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml) と [TURNのRFC 8656](https://www.rfc-editor.org/rfc/rfc8656.html#section-5)。
+
+サービス分類と観測された通信行動は独立した分析軸として扱う。Phase 1ではサービス候補の対応表を拡張する。
+通信行動の追加集計・分類は今後のPhase 2で扱う。既存の `many_ports_syn` は従来どおりPrefix単位の目印として表示する。
 
 ## 実行
 
 ```bash
-D=202604081400; R=results/$D
-for pair in agurim-ipv4-tcp-udp-v4:agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0-v4:canonical-2stage-flow-t1-h0-v4 random24-n30-s20260408:random24-n30-s20260408; do
-  uv run python -m mawi_global_analysis.traffic_class classify \
-    --composition "$R/port-composition-${pair%%:*}" --ks-bundle "$R/flow-size-ks-${pair##*:}" \
-    --output "$R/traffic-class-${pair%%:*}"
-done
+D=202604081400
+R="results/$D"
+(
+  for selection in agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0-v4 random24-n30-s20260408; do
+    uv run python -m mawi_global_analysis.traffic_class classify \
+      --composition "$R/port-composition-$selection" \
+      --ks-bundle "$R/flow-size-ks-$selection" \
+      --rule configs/traffic-classes.yaml \
+      --output "$R/traffic-class-$selection-classes-v2" || exit
+  done
+)
+```
+
+3つの分類が成功した後、論文用の図と散布図を生成する。ポート詳細付きの出力は後述のコマンドを使う。
+
+```bash
 uv run python -m mawi_global_analysis.traffic_class render \
-  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4" \
-  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4" \
-  --input "$R/traffic-class-random24-n30-s20260408" \
-  --output "$R/traffic-class-figures"
+  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4-classes-v2" \
+  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4-classes-v2" \
+  --input "$R/traffic-class-random24-n30-s20260408-classes-v2" \
+  --output "$R/traffic-class-figures-classes-v2"
 ```
 
 - `classify` の `--ks-bundle` は、通信構成を集計したときに照合したKS出力でなければ停止する
@@ -42,7 +69,9 @@ uv run python -m mawi_global_analysis.traffic_class render \
   並べて描く件数が、Dを計算したのと同じフロー集合のものであることを保証するため。一致したことを
   `summary.json` の `ks_consistency.flows_packets_bytes_match` に記録する。
 - `render` の `--input` は1〜3個。選定方法は互いに違い、dataset・run・対応表・Overallが同じでなければ停止する。
-- `--rule` で対応表を差し替えられる。全文と sha256 を `summary.json` に記録する。
+- `--rule` で対応表を差し替えられる。全文と sha256 を `summary.json` に記録する。Phase 1の出力例では
+  `-classes-v2` をディレクトリ名に付ける。データスキーマは `traffic-class-v1` のままで、既存の7クラスのbundleも描画できる。
+  新旧の分類結果を比較する場合は、同一の通信構成とKSのbundleを使う。
 - 日本語フォントの扱い（`--font`、`--font-file`）は[フローサイズKS](flow-size-ks.md)と同じ。
 - 出力先が既にあれば上書きせず停止する。一時ディレクトリで組み立ててから名前を変えて公開する。
 
@@ -83,12 +112,15 @@ uv run python -m mawi_global_analysis.traffic_class render \
 - D=0 のPrefixの x* は定義されないので、x* を軸に選ぶとその点は描かず、描かなかった点の数を図の下に示す。
 - フロー数・パケット数・バイト数は `classify` でKS出力と一致を確認した値なので、フローサイズKSのダッシュボードの表と同じ値になる。
 
-論文用の図は幅150 mm。行ラベルは「Prefix D=… n=…」で、`many_ports_syn` のPrefixには ◆ を付ける。
+論文用の図は幅150 mm。積み上げ棒の追加色は `realtime` が赤（`#ec4647`）、`file_transfer` が茶（`#7d4b2d`）、
+`database` が紺（`#263e78`）。13クラスのヒートマップでは列ラベルを70度傾け、積み上げ棒の凡例は4列で図の下に置く。
+行ラベルは「Prefix D=… n=…」で、`many_ports_syn` のPrefixには ◆ を付ける。
 
 ## 証拠の範囲
 
-合成データで、対応表の検証、クラス構成と割合の合計、主なクラスと目印の判定、入力のハッシュ照合、
-図とダッシュボードの生成（散布図の軸の切り替え、件数のKS出力との照合を含む）を検証した。202604081400 の実データでの分類と結果の確認は別途行う。
+MAWI・CAIDAのデータセットIDを使用した合成bundleで、新旧ルールの分類、各PrefixとOverallの件数・KS値の一致、
+13クラスの図とダッシュボード、旧bundleのポート詳細を検証した。MAWI 202604081400の旧ダッシュボードに保存された
+Overallのポート別件数から新規3クラスの件数を確認した。元のbundleを使う実データの `classify`・`render` は別途行う。
 
 ## 通信クラス・ポート詳細分析
 
@@ -140,14 +172,14 @@ PY
 D=202604081400
 R="results/$D"
 uv run python -m mawi_global_analysis.traffic_class render \
-  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4" \
-  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4" \
-  --input "$R/traffic-class-random24-n30-s20260408" \
+  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4-classes-v2" \
+  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4-classes-v2" \
+  --input "$R/traffic-class-random24-n30-s20260408-classes-v2" \
   --composition "$R/port-composition-agurim-ipv4-tcp-udp-v4" \
   --composition "$R/port-composition-canonical-2stage-flow-t1-h0-v4" \
   --composition "$R/port-composition-random24-n30-s20260408" \
   --iana-registry "$IANA" \
-  --output "$R/traffic-class-figures-port-details"
+  --output "$R/traffic-class-figures-port-details-classes-v2"
 ```
 
 CAIDAでは `R` と各bundleのパスを実際のCAIDA出力に置き換え、同じコマンドを使う。比較するbundleは

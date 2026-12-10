@@ -25,7 +25,8 @@ from mawi_global_analysis.flow_size_ks.figure import MM, _style  # noqa: E402
 
 FIGURE_WIDTH_MM = 150
 ROW_MM = 4.2
-CATEGORICAL = ('#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647')
+CATEGORICAL = ('#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2',
+               '#ec4647', '#7d4b2d', '#263e78')
 NEUTRAL = {'other_wellknown': '#7a7a7a', 'other_registered': '#b4b4b4', 'undetermined': '#e4e4e4'}
 SEQUENTIAL = ('#ffffff', '#cce3fd', '#9dc8f7', '#6aabf1', '#338ced', '#2370cd', '#1757ac', '#0e3d7e')
 INK, INK_SECONDARY = '#191919', '#666666'
@@ -62,8 +63,8 @@ def _shares(row: dict[str, Any], order: list[str]) -> list[float]:
     return [float(row[f'{name}_flow_share']) if row[f'{name}_flow_share'] else 0.0 for name in order]
 
 
-def _frame(rows: int, title: str, font: str):
-    height = (22 + ROW_MM * rows) * MM
+def _frame(rows: int, title: str, font: str, *, extra_height_mm: float = 0):
+    height = (22 + ROW_MM * rows + extra_height_mm) * MM
     with plt.rc_context(_style(font)):
         figure, ax = plt.subplots(figsize=(FIGURE_WIDTH_MM * MM, height), layout='constrained')
         figure.suptitle(title, fontsize=8)
@@ -79,7 +80,9 @@ def _caption(bundle: dict[str, Any]) -> str:
 def heatmap(bundle: dict[str, Any], font: str):
     order, rows = bundle['order'], ordered_rows(bundle['prefixes'])
     values = [_shares(row, order) for row in rows]
-    figure, ax = _frame(len(rows), f'通信クラス構成（フロー数の割合）: {_caption(bundle)}', font)
+    dense = len(order) > 10
+    figure, ax = _frame(len(rows), f'通信クラス構成（フロー数の割合）: {_caption(bundle)}', font,
+                        extra_height_mm=8 if dense else 0)
     with plt.rc_context(_style(font)):
         cmap = LinearSegmentedColormap.from_list('share', SEQUENTIAL)
         image = ax.imshow(values, cmap=cmap, vmin=0, vmax=1, aspect='auto', interpolation='nearest')
@@ -88,7 +91,7 @@ def heatmap(bundle: dict[str, Any], font: str):
                 if value >= 0.01:
                     ax.text(j, i, f'{value * 100:.0f}', ha='center', va='center', fontsize=5,
                             color='white' if value >= 0.55 else INK)
-        ax.set_xticks(range(len(order)), order, rotation=35, ha='right')
+        ax.set_xticks(range(len(order)), order, rotation=70 if dense else 35, ha='right')
         ax.set_yticks(range(len(rows)), [row_label(row) for row in rows])
         ax.tick_params(length=0)
         ax.set_xticks([x - 0.5 for x in range(1, len(order))], minor=True)
@@ -101,15 +104,17 @@ def heatmap(bundle: dict[str, Any], font: str):
         colorbar = figure.colorbar(image, ax=ax, fraction=0.03, pad=0.01)
         colorbar.set_label('フロー数の割合（セル内は%）', fontsize=6)
         colorbar.outline.set_visible(False)
-        figure.text(0.01, 0.002, f'行はKS値 D の大きい順。{FLAG}: 多数のポートへのSYN（観測パターン）',
-                    fontsize=5.5, color=INK_SECONDARY, ha='left', va='bottom')
+        ax.set_xlabel(f'行はKS値 D の大きい順。{FLAG}: 多数のポートへのSYN（観測パターン）',
+                      fontsize=5.5, color=INK_SECONDARY, loc='left')
     return figure
 
 
 def stacked(bundle: dict[str, Any], font: str):
     order, rows = bundle['order'], ordered_rows(bundle['prefixes'])
     colors = class_colors(order)
-    figure, ax = _frame(len(rows), f'通信クラス構成（100%積み上げ）: {_caption(bundle)}', font)
+    dense = len(order) > 10
+    figure, ax = _frame(len(rows), f'通信クラス構成（100%積み上げ）: {_caption(bundle)}', font,
+                        extra_height_mm=7 if dense else 0)
     with plt.rc_context(_style(font)):
         left = [0.0] * len(rows)
         y = list(range(len(rows)))
@@ -132,7 +137,7 @@ def stacked(bundle: dict[str, Any], font: str):
                          label=n) for n in order]
         ax.set_xlabel(f'フロー数の割合。行はKS値 D の大きい順。{FLAG}: 多数のポートへのSYN（観測パターン）',
                       fontsize=6, color=INK_SECONDARY)
-        figure.legend(handles=handles, loc='outside lower center', ncol=5, frameon=False, fontsize=6,
+        figure.legend(handles=handles, loc='outside lower center', ncols=4 if dense else 5, frameon=False, fontsize=6,
                       handlelength=1.2, columnspacing=1.0)
     return figure
 
