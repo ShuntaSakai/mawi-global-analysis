@@ -93,8 +93,12 @@ def test_class_composition_dominant_and_marker(saved, tmp_path):  # noqa: F811
             rows.loc['overall_ipv4', 'many_ports_syn']) == ('False', 'True', '')
     stats = pd.read_csv(ks / 'prefix_stats.csv', dtype=str).set_index('prefix')
     assert rows.loc[A, 'ks_distance'] == stats.loc[A, 'ks_distance']
+    for prefix in (A, B):
+        assert (rows.loc[prefix, 'packets'], rows.loc[prefix, 'bytes']) == \
+            (stats.loc[prefix, 'packet_count_total'], stats.loc[prefix, 'byte_count_total'])
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['schema_version'] == analysis.SCHEMA
+    assert summary['ks_consistency'] == {'flows_packets_bytes_match': True}
     for name, record in summary['files'].items():
         assert sha256_file(out / name) == record['sha256']
     with pytest.raises(FileExistsError):
@@ -120,6 +124,31 @@ def test_inputs_are_hash_bound(saved, tmp_path):  # noqa: F811
         stream.write('x\n')
     with pytest.raises(ValueError, match='sha256 mismatch'):
         analysis.classify(composition, ks)
+
+
+@pytest.mark.parametrize('target, column', [(A, 'packet_count_total'), (B, 'byte_count_total'),
+                                            ('overall_ipv4', 'packet_count_total')])
+def test_packets_and_bytes_must_match_ks_totals(saved, tmp_path, monkeypatch, target, column):  # noqa: F811
+    composition, ks = _bundles(saved, tmp_path)
+    load_ks = analysis.load_ks
+
+    def tampered(path, comp):
+        bundle = load_ks(path, comp)
+        row = bundle['overall'] if target == 'overall_ipv4' else bundle['stats'][target]
+        row[column] = str(int(row[column]) + 1)
+        return bundle
+    monkeypatch.setattr(analysis, 'load_ks', tampered)
+    with pytest.raises(ValueError, match=f'{target}: composition flows/packets/bytes'):
+        analysis.classify(composition, ks)
+
+
+def test_ks_totals_check_rejects_missing_values():
+    total = {'flows': 1, 'packets': 2, 'bytes': 3}
+    analysis._check_ks_totals(A, total, {'flow_count': '1', 'packet_count_total': '2', 'byte_count_total': '3'})
+    with pytest.raises(ValueError, match='not in the KS bundle'):
+        analysis._check_ks_totals(A, total, None)
+    with pytest.raises(ValueError, match='differ from the KS bundle'):
+        analysis._check_ks_totals(A, total, {'flow_count': '1', 'packet_count_total': '2', 'byte_count_total': ''})
 
 
 @pytest.fixture
@@ -152,6 +181,19 @@ def test_render_figures_and_dashboard_through_cli(saved, tmp_path, font, capsys)
     data = json.loads(html.split('const DATA = ', 1)[1].split(';\n', 1)[0])
     assert data['methods'] == ['volume', 'random24']
     assert {(p['method'], p['prefix']) for p in data['points']} == {(0, A), (0, B), (1, SEL)}
+    # Selectable scatter axes: the KS table's numeric columns plus the top-class share.
+    assert [a['key'] for a in data['axes']] == ['d', 'x', 'xStar', 'n', 'packets', 'bytes']
+    assert data['defaultAxes'] == {'x': 'x', 'y': 'd'}
+    assert {a['key'] for a in data['axes'] if a['scale'] == 'log'} == {'xStar', 'n', 'packets', 'bytes'}
+    assert "axisSelect('axis-y', '縦軸')" in html and "axisSelect('axis-x', '横軸')" in html
+    for method, out in enumerate(outputs):
+        rows = _prefix_rows(out)
+        for point in (p for p in data['points'] if p['method'] == method):
+            row = rows.loc[point['prefix']]
+            assert (point['n'], point['packets'], point['bytes']) == \
+                (int(row.flows), int(row.packets), int(row.bytes))
+            assert point['d'] == float(row.ks_distance)
+            assert point['xStar'] == (int(row.x_star) if float(row.ks_distance) > 0 else None)
     record = json.loads((figures / 'figures.json').read_text())
     for name, entry in record['files'].items():
         assert sha256_file(figures / name) == entry['sha256']

@@ -165,6 +165,24 @@ def _share(part: int, total: int) -> str:
     return repr(part / total) if total else ''
 
 
+KS_TOTALS = {'flows': 'flow_count', 'packets': 'packet_count_total', 'bytes': 'byte_count_total'}
+
+
+def _check_ks_totals(prefix: str, total: dict[str, int], ks_row: dict[str, Any] | None) -> None:
+    """Stop unless flows, packets and bytes equal the KS bundle's totals for this population.
+
+    ``ks_row`` is a ``prefix_stats.csv`` row (strings) or the KS ``summary.json`` Overall
+    record. The dashboard plots these counts next to D, so they must describe the very
+    population D was computed from.
+    """
+    if not ks_row:
+        raise ValueError(f'{prefix}: not in the KS bundle')
+    expected = {name: int(ks_row.get(column) or 0) for name, column in KS_TOTALS.items()}
+    if any(ks_row.get(column) in (None, '') for column in KS_TOTALS.values()) or expected != total:
+        raise ValueError(f'{prefix}: composition flows/packets/bytes {tuple(total.values())} differ from '
+                         f'the KS bundle {tuple(expected.values())}')
+
+
 @dataclass
 class ClassResult:
     composition: dict[str, Any]
@@ -221,6 +239,7 @@ def classify(composition_dir: Path, ks_dir: Path, rule_path: Path | None = None)
         ks_flows = int(totals.get(prefix, 0))
         if ks_flows != total['flows']:
             raise ValueError(f'{prefix}: KS frequencies total {ks_flows} differs from composition {total["flows"]}')
+        _check_ks_totals(prefix, total, ks['overall'] if overall else ks['stats'].get(prefix))
         single_share = int(single.get(prefix, 0)) / total['flows'] if total['flows'] else None
         syn_sender_share, flag = None, None
         if not overall:
@@ -323,6 +342,8 @@ def export(result: ClassResult, output_dir: Path) -> Path:
                 'port_composition': {'path': str(comp['path']), 'summary_sha256': comp['summary_sha256']},
                 'flow_size_ks': {'path': result.ks['path'], 'summary_sha256': result.ks['summary_sha256']},
             },
+            # classify() stops otherwise: Overall and every prefix match prefix_stats.csv / summary.json.
+            'ks_consistency': {'flows_packets_bytes_match': True},
             'selected_prefixes': comp['summary']['selected_prefixes'],
             'code': code_identity(),
             'files': {name: {'sha256': sha256_file(work / name), 'row_count': count}

@@ -1,10 +1,12 @@
 """Render every traffic-class figure and one self-contained scatter dashboard.
 
-The dashboard draws its scatter (y = KS distance D, x = flow share of the
-prefix's most frequent class) in the browser from the exact values embedded as
-JSON; color = selection method (at most three, the all-pairs-validated slots),
-shape = the many-ports-SYN marker. Filters, a hover tooltip and a table of the
-visible points are included; the paper figures are embedded as PNGs.
+The dashboard draws its scatter in the browser from the exact values embedded
+as JSON. Both axes are chosen from :data:`AXES` (KS distance D, x*, flows,
+packets, bytes and the flow share of the prefix's most frequent class); it opens
+on y = D, x = top-class share. Count axes are logarithmic. Color = selection
+method (at most three, the all-pairs-validated slots), shape = the many-ports-SYN
+marker. Filters, a hover tooltip and a table of the visible points are included;
+the paper figures are embedded as PNGs.
 """
 from __future__ import annotations
 
@@ -24,6 +26,18 @@ from .figure import CATEGORICAL, class_colors, heatmap, row_label, save, stacked
 
 METHOD_COLORS = {'light': CATEGORICAL[:3], 'dark': ('#338ced', '#e76624', '#00a888')}
 _OVERALL_KEYS = ('flows', 'packets', 'bytes', 'dominant_class', 'top_class', 'top_class_flow_share')
+# Scatter axes: key in each embedded point, label, scale. Linear axes span [0, 1];
+# log axes span the decades of all points (every value is a positive integer).
+# x* is undefined when D = 0, so such points are left out while x* is an axis.
+AXES = (
+    {'key': 'd', 'label': 'KS値 D', 'scale': 'linear', 'format': 'fixed'},
+    {'key': 'x', 'label': '最多クラスのフロー数の割合', 'scale': 'linear', 'format': 'percent'},
+    {'key': 'xStar', 'label': 'x*（Dが最大となるフローサイズ）', 'scale': 'log', 'format': 'integer'},
+    {'key': 'n', 'label': 'フロー数', 'scale': 'log', 'format': 'integer'},
+    {'key': 'packets', 'label': 'パケット数', 'scale': 'log', 'format': 'integer'},
+    {'key': 'bytes', 'label': 'バイト数', 'scale': 'log', 'format': 'integer'},
+)
+DEFAULT_AXES = {'x': 'x', 'y': 'd'}
 
 
 def _check_inputs(bundles: list[dict]) -> None:
@@ -52,10 +66,13 @@ def _points(bundles: list[dict]) -> list[dict]:
         for row in bundle['prefixes'].to_dict('records'):
             if row['prefix'] == OVERALL or not row['ks_distance'] or not row['top_class_flow_share']:
                 continue
+            distance = float(row['ks_distance'])
             points.append({
-                'method': index, 'prefix': row['prefix'], 'd': float(row['ks_distance']),
+                'method': index, 'prefix': row['prefix'], 'd': distance,
                 'x': float(row['top_class_flow_share']), 'top': row['top_class'],
                 'dominant': row['dominant_class'], 'n': int(row['flows']),
+                'packets': int(row['packets']), 'bytes': int(row['bytes']),
+                'xStar': int(row['x_star']) if distance > 0 else None,
                 'flag': row['many_ports_syn'] == 'True', 'key': row['top_key'],
                 'keyShare': float(row['top_key_flow_share']) if row['top_key_flow_share'] else None,
                 'server': row['server_flow_share'], 'client': row['client_flow_share'],
@@ -68,7 +85,8 @@ def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], tar
     methods = [b['summary']['selection_method'] for b in bundles]
     order = bundles[0]['order']
     colors = class_colors(order)
-    data = json.dumps({'methods': methods, 'points': _points(bundles)}, ensure_ascii=False)
+    data = json.dumps({'methods': methods, 'axes': AXES, 'defaultAxes': DEFAULT_AXES,
+                       'points': _points(bundles)}, ensure_ascii=False)
     light, dark = METHOD_COLORS['light'], METHOD_COLORS['dark']
     css_vars = lambda palette: ''.join(f'--m{i}:{c};' for i, c in enumerate(palette))  # noqa: E731
     figures = []
@@ -109,33 +127,49 @@ svg text{{fill:var(--text-secondary);font-size:11px}}
   border-radius:6px;padding:6px 8px;font-size:12px;line-height:1.5;box-shadow:0 2px 8px rgba(0,0,0,.15);display:none}}
 table{{border-collapse:collapse;font-size:12px;margin:8px 0 32px}}
 th,td{{border-bottom:1px solid var(--grid);padding:3px 8px;text-align:right}}
-td:nth-child(1),td:nth-child(2),td:nth-child(5),td:nth-child(6){{text-align:left}}
+td:nth-child(1),td:nth-child(2),td:nth-child(9),td:nth-child(10),td:nth-child(11){{text-align:left}}
+button{{font-size:13px}} #skipped{{min-height:1em}}
 img{{width:100%;max-width:900px;display:block;margin:12px 0;background:#fff}}
 </style></head><body><div class="viz-root">
 <h1>通信クラス構成とKS値（各Prefix）</h1>
 <p class="meta">{meta}</p>
-<p class="note">縦軸はKS値 D（Overallとのフローサイズ分布の記述的な距離。p値ではない）、横軸はそのPrefixで最も多い通信クラスのフロー数の割合。
+<p class="note">各点は1つのPrefix。縦軸と横軸はプルダウンで選べる（初期表示は縦軸 KS値 D、横軸 最多クラスのフロー数の割合）。
+KS値 D はOverallとのフローサイズ分布の記述的な距離で、p値ではない。x*・フロー数・パケット数・バイト数は対数軸。
 色は選定方法、◇は多数のポートへのSYN（観測パターンであり意図は判定しない）。</p>
 <div class="filters" id="filters"></div>
-<svg id="plot" viewBox="0 0 820 460" width="100%" role="img" aria-label="KS値と最多クラスの割合の散布図"></svg>
+<svg id="plot" viewBox="0 0 820 460" width="100%" role="img" aria-label="選んだ2項目の散布図"></svg>
+<p class="note" id="skipped"></p>
 <div id="tip"></div>
-<h2>表示中の点</h2>
-<table id="table"><thead><tr><th>選定方法</th><th>Prefix</th><th>D</th><th>最多クラスの割合</th><th>最多クラス</th><th>主なクラス</th>
-<th>n</th><th>最多キー</th><th>最多キーの割合</th><th>1パケットの割合</th><th>◇</th></tr></thead><tbody></tbody></table>
+<h2>表示中の点（縦軸の値の降順）</h2>
+<table id="table"><thead><tr><th>選定方法</th><th>Prefix</th><th>D</th><th>x*</th><th>フロー数</th><th>パケット数</th><th>バイト数</th>
+<th>最多クラスの割合</th><th>最多クラス</th><th>主なクラス</th><th>最多キー</th><th>最多キーの割合</th><th>1パケットの割合</th><th>◇</th></tr></thead><tbody></tbody></table>
 <h2>論文用の図</h2>
 <p class="note">クラスの色: {legend}</p>
 <select id="figure">{options}</select>
 {imgs}
 <script>
 const DATA = {data};
-const W = 820, H = 460, M = {{l: 56, r: 16, t: 12, b: 44}};
+const W = 820, H = 460, M = {{l: 64, r: 16, t: 12, b: 44}};
 const plot = document.getElementById('plot'), tip = document.getElementById('tip');
-const state = {{methods: new Set(DATA.methods.map((_, i) => i)), top: ''}};
+const AXES = Object.fromEntries(DATA.axes.map(a => [a.key, a]));
+const state = {{methods: new Set(DATA.methods.map((_, i) => i)), top: '', x: DATA.defaultAxes.x, y: DATA.defaultAxes.y}};
 const NS = 'http://www.w3.org/2000/svg';
 function el(name, attrs, parent) {{ const e = document.createElementNS(NS, name);
   for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; }}
-const sx = x => M.l + x * (W - M.l - M.r), sy = y => H - M.b - y * (H - M.t - M.b);
+const sx = t => M.l + t * (W - M.l - M.r), sy = t => H - M.b - t * (H - M.t - M.b);
 const filters = document.getElementById('filters');
+function axisSelect(id, text) {{
+  const label = document.createElement('label'), select = document.createElement('select');
+  label.append(text + ' '); select.id = id;
+  for (const a of DATA.axes) {{ const o = document.createElement('option'); o.value = a.key; o.textContent = a.label; select.appendChild(o); }}
+  label.appendChild(select); filters.appendChild(label); return select;
+}}
+const axisY = axisSelect('axis-y', '縦軸'), axisX = axisSelect('axis-x', '横軸');
+axisY.value = state.y; axisX.value = state.x;
+const swapButton = document.createElement('button');
+swapButton.type = 'button'; swapButton.textContent = '縦横を入れ替え';
+swapButton.addEventListener('click', () => {{ [state.x, state.y] = [state.y, state.x]; axisX.value = state.x; axisY.value = state.y; draw(); }});
+filters.appendChild(swapButton);
 DATA.methods.forEach((m, i) => {{
   const label = document.createElement('label');
   label.innerHTML = `<input type="checkbox" checked data-m="${{i}}"><span class="dot" style="background:var(--m${{i}})"></span>${{m}}`;
@@ -147,37 +181,81 @@ filters.appendChild(sel);
 filters.addEventListener('change', e => {{
   if (e.target.dataset.m !== undefined) e.target.checked ? state.methods.add(+e.target.dataset.m) : state.methods.delete(+e.target.dataset.m);
   if (e.target.id === 'top') state.top = e.target.value;
+  if (e.target.id === 'axis-x') state.x = e.target.value;
+  if (e.target.id === 'axis-y') state.y = e.target.value;
   draw();
 }});
 function fmt(v, d = 3) {{ return v === null || v === '' ? '—' : (+v).toFixed(d); }}
+function fmtValue(a, v) {{
+  if (v === null || v === undefined) return '—';
+  if (a.format === 'percent') return (v * 100).toFixed(1) + '%';
+  if (a.format === 'fixed') return v.toFixed(4);
+  return v.toLocaleString();
+}}
+const usable = (p, a) => p[a.key] !== null && p[a.key] !== undefined && (a.scale !== 'log' || p[a.key] > 0);
+// Returns {{to: value -> [0, 1], ticks: [value], label(parent, value)}}. Log axes cover whole decades of
+// every point of every method, so the axis does not move when filters change. PAD keeps marks at the
+// ends of the range off the axis lines.
+const PAD = 0.03, inner = t => PAD + (1 - 2 * PAD) * t;
+function scale(a) {{
+  if (a.scale !== 'log') return {{
+    to: v => inner(v), ticks: [0, 0.25, 0.5, 0.75, 1],
+    label: (t, v) => {{ t.textContent = a.format === 'percent' ? Math.round(v * 100) + '%' : v.toFixed(2); }},
+  }};
+  const values = DATA.points.filter(p => usable(p, a)).map(p => Math.log10(p[a.key]));
+  let k0 = values.length ? Math.floor(Math.min(...values)) : 0, k1 = values.length ? Math.ceil(Math.max(...values)) : 1;
+  if (k1 === k0) k1 += 1;
+  // At most 7 labelled decades; the range is widened so that both ends carry a label.
+  const stride = Math.max(1, Math.ceil((k1 - k0 + 1) / 7)), ticks = [];
+  k1 = k0 + stride * Math.ceil((k1 - k0) / stride);
+  for (let k = k0; k <= k1; k += stride) ticks.push(10 ** k);
+  return {{
+    to: v => inner((Math.log10(v) - k0) / (k1 - k0)), ticks,
+    label: (t, v) => {{ const k = Math.round(Math.log10(v));
+      if (k === 0) {{ t.textContent = '1'; return; }}
+      t.textContent = '10'; el('tspan', {{dy: -5, 'font-size': 8}}, t).textContent = k; }},
+  }};
+}}
 function draw() {{
   plot.innerHTML = '';
-  for (let t = 0; t <= 1.0001; t += 0.25) {{
-    el('line', {{x1: sx(0), x2: sx(1), y1: sy(t), y2: sy(t), stroke: 'var(--grid)', 'stroke-width': 1}}, plot);
-    el('text', {{x: M.l - 8, y: sy(t) + 4, 'text-anchor': 'end'}}, plot).textContent = t.toFixed(2);
-    el('text', {{x: sx(t), y: H - M.b + 16, 'text-anchor': 'middle'}}, plot).textContent = Math.round(t * 100) + '%';
+  const ax = AXES[state.x], ay = AXES[state.y], scX = scale(ax), scY = scale(ay);
+  for (const v of scY.ticks) {{
+    el('line', {{x1: sx(0), x2: sx(1), y1: sy(scY.to(v)), y2: sy(scY.to(v)), stroke: 'var(--grid)', 'stroke-width': 1}}, plot);
+    scY.label(el('text', {{x: M.l - 8, y: sy(scY.to(v)) + 4, 'text-anchor': 'end'}}, plot), v);
+  }}
+  for (const v of scX.ticks) {{
+    el('line', {{x1: sx(scX.to(v)), x2: sx(scX.to(v)), y1: sy(0), y2: sy(1), stroke: 'var(--grid)', 'stroke-width': 1}}, plot);
+    scX.label(el('text', {{x: sx(scX.to(v)), y: H - M.b + 16, 'text-anchor': 'middle'}}, plot), v);
   }}
   el('line', {{x1: sx(0), x2: sx(1), y1: sy(0), y2: sy(0), stroke: 'var(--axis)'}}, plot);
-  el('text', {{x: (sx(0) + sx(1)) / 2, y: H - 6, 'text-anchor': 'middle'}}, plot).textContent = '最多クラスのフロー数の割合';
-  el('text', {{x: 14, y: (sy(0) + sy(1)) / 2, 'text-anchor': 'middle', transform: `rotate(-90 14 ${{(sy(0) + sy(1)) / 2}})`}}, plot).textContent = 'KS値 D';
-  const shown = DATA.points.filter(p => state.methods.has(p.method) && (!state.top || p.top === state.top));
+  el('line', {{x1: sx(0), x2: sx(0), y1: sy(0), y2: sy(1), stroke: 'var(--axis)'}}, plot);
+  const title = a => a.label + (a.scale === 'log' ? '（対数軸）' : '');
+  el('text', {{x: (sx(0) + sx(1)) / 2, y: H - 6, 'text-anchor': 'middle'}}, plot).textContent = title(ax);
+  el('text', {{x: 14, y: (sy(0) + sy(1)) / 2, 'text-anchor': 'middle', transform: `rotate(-90 14 ${{(sy(0) + sy(1)) / 2}})`}}, plot).textContent = title(ay);
+  const filtered = DATA.points.filter(p => state.methods.has(p.method) && (!state.top || p.top === state.top));
+  const shown = filtered.filter(p => usable(p, ax) && usable(p, ay));
+  const missing = filtered.length - shown.length;
+  document.getElementById('skipped').textContent = missing
+    ? `選んだ軸の値がない ${{missing}} 点は描いていません（x* は D=0 のとき定義されません）。` : '';
   for (const p of shown) {{
-    const x = sx(p.x), y = sy(p.d), color = `var(--m${{p.method}})`;
+    const x = sx(scX.to(p[ax.key])), y = sy(scY.to(p[ay.key])), color = `var(--m${{p.method}})`;
     const mark = p.flag
       ? el('path', {{d: `M${{x}} ${{y - 6}} L${{x + 6}} ${{y}} L${{x}} ${{y + 6}} L${{x - 6}} ${{y}} Z`, fill: 'var(--surface-1)', stroke: color, 'stroke-width': 2}}, plot)
       : el('circle', {{cx: x, cy: y, r: 5, fill: color, stroke: 'var(--surface-1)', 'stroke-width': 2}}, plot);
     const hit = el('circle', {{cx: x, cy: y, r: 10, fill: 'transparent'}}, plot);
     hit.addEventListener('mousemove', e => {{
       tip.style.display = 'block'; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px';
-      tip.innerHTML = `<b>${{p.prefix}}</b>（${{DATA.methods[p.method]}}）<br>D = ${{fmt(p.d, 4)}} / n = ${{p.n.toLocaleString()}}<br>` +
+      tip.innerHTML = `<b>${{p.prefix}}</b>（${{DATA.methods[p.method]}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
+        `フロー ${{p.n.toLocaleString()}} / パケット ${{p.packets.toLocaleString()}} / バイト ${{p.bytes.toLocaleString()}}<br>` +
         `最多クラス ${{p.top}}: ${{fmt(p.x * 100, 1)}}%（主なクラス ${{p.dominant}}）<br>最多キー ${{p.key || '—'}}: ${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}<br>` +
         `server ${{fmt(p.server)}} / client ${{fmt(p.client)}} / 1パケット ${{p.single === null ? '—' : fmt(p.single)}}${{p.flag ? '<br>◇ 多数のポートへのSYN' : ''}}`;
     }});
     hit.addEventListener('mouseleave', () => {{ tip.style.display = 'none'; }});
   }}
-  document.querySelector('#table tbody').innerHTML = shown.slice().sort((a, b) => b.d - a.d).map(p =>
-    `<tr><td>${{DATA.methods[p.method]}}</td><td>${{p.prefix}}</td><td>${{fmt(p.d, 4)}}</td><td>${{fmt(p.x * 100, 1)}}%</td><td>${{p.top}}</td>` +
-    `<td>${{p.dominant}}</td><td>${{p.n.toLocaleString()}}</td><td>${{p.key || '—'}}</td><td>${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}</td>` +
+  document.querySelector('#table tbody').innerHTML = shown.slice().sort((a, b) => b[ay.key] - a[ay.key] || b.d - a.d).map(p =>
+    `<tr><td>${{DATA.methods[p.method]}}</td><td>${{p.prefix}}</td><td>${{fmt(p.d, 4)}}</td><td>${{fmtValue(AXES.xStar, p.xStar)}}</td>` +
+    `<td>${{p.n.toLocaleString()}}</td><td>${{p.packets.toLocaleString()}}</td><td>${{p.bytes.toLocaleString()}}</td><td>${{fmt(p.x * 100, 1)}}%</td>` +
+    `<td>${{p.top}}</td><td>${{p.dominant}}</td><td>${{p.key || '—'}}</td><td>${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}</td>` +
     `<td>${{p.single === null ? '—' : fmt(p.single)}}</td><td>${{p.flag ? '◇' : ''}}</td></tr>`).join('');
 }}
 const figureSelect = document.getElementById('figure');

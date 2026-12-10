@@ -201,8 +201,11 @@ undetermined 3.6%, equal 0.5%, preferred 0.1%. No scientific conclusion is recor
 
 `mawi_global_analysis.traffic_class` classifies a port-composition-v2 bundle with
 the hand-curated table `configs/traffic-classes.yaml` (`classify`) and renders
-per-method heatmaps and 100% stacked bars plus one scatter dashboard (D versus
-the top class share) for up to three selection methods (`render`). Synthetic
+per-method heatmaps and 100% stacked bars plus one scatter dashboard for up to
+three selection methods (`render`). The scatter's two axes are chosen in the page
+from D, top class share, x*, flows, packets and bytes (opens on D versus top class
+share; count axes logarithmic). `classify` stops unless flows, packets and bytes of
+Overall and every prefix equal the KS bundle (2026-12-10). Synthetic
 tests only (`tests/test_traffic_class.py`); not yet run on 202604081400. See
 [the traffic class guide](../guide/traffic-class.md).
 

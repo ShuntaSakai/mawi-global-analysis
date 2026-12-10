@@ -37,6 +37,10 @@ uv run python -m mawi_global_analysis.traffic_class render \
 
 - `classify` の `--ks-bundle` は、通信構成を集計したときに照合したKS出力でなければ停止する
   （通信構成の `summary.json` に記録された sha256 と比べる）。入力CSVの sha256 も照合する。
+- `classify` は、Overallと各Prefixのフロー数・パケット数・バイト数（通信構成の行の合計）が、KS出力の
+  `prefix_stats.csv`（Overallは `summary.json`）の値と一致しなければ停止する。ダッシュボードでDと
+  並べて描く件数が、Dを計算したのと同じフロー集合のものであることを保証するため。一致したことを
+  `summary.json` の `ks_consistency.flows_packets_bytes_match` に記録する。
 - `render` の `--input` は1〜3個。選定方法は互いに違い、dataset・run・対応表・Overallが同じでなければ停止する。
 - `--rule` で対応表を差し替えられる。全文と sha256 を `summary.json` に記録する。
 - 日本語フォントの扱い（`--font`、`--font-file`）は[フローサイズKS](flow-size-ks.md)と同じ。
@@ -50,7 +54,7 @@ uv run python -m mawi_global_analysis.traffic_class render \
 | --- | --- |
 | `class_composition.csv` | Prefix（先頭は `overall_ipv4`）× クラスのフロー数・パケット数・バイト数・割合、server/client のフロー数。全クラスの行を出す（0件も含む） |
 | `prefix_classes.csv` | Prefixごとの総数、`dominant_class`・`top_class` と割合、各クラスの割合、判定できたキーの種類、最多キーとその割合、server/client の割合、Prefix側がSYNを送った割合、1パケットの割合、`many_ports_syn`、KS値 D・x*・n |
-| `summary.json` | 定義、対応表の全文と sha256、入力2つの sha256、コードの識別情報、出力ファイルの sha256 |
+| `summary.json` | 定義、対応表の全文と sha256、入力2つの sha256、KS出力との件数の一致（`ks_consistency`）、コードの識別情報、出力ファイルの sha256 |
 
 `render`：
 
@@ -58,12 +62,30 @@ uv run python -m mawi_global_analysis.traffic_class render \
 | --- | --- |
 | `heatmap_<方法>.pdf/.png` | 行 = Overall と各Prefix（D の大きい順）、列 = クラス、色 = フロー数の割合（1%以上はセルに%） |
 | `stacked_<方法>.pdf/.png` | 同じ行の100%積み上げ横棒。名前付きのクラスは検証済みの色を固定の順で、予備クラスは灰色（`undetermined` は斜線） |
-| `dashboard.html` | 単体のHTML。縦軸 D、横軸 最多クラスの割合の散布図（色 = 選定方法、◇ = `many_ports_syn`）、選定方法・最多クラスでの絞り込み、ホバーで値、表示中の点の表、上の図（PNG） |
+| `dashboard.html` | 単体のHTML。散布図（色 = 選定方法、◇ = `many_ports_syn`）の縦軸・横軸をプルダウンで選ぶ（下記）。選定方法・最多クラスでの絞り込み、ホバーで値、表示中の点の表（縦軸の値の降順）、上の図（PNG） |
 | `figures.json` | 入力の sha256、フォント、各ファイルの sha256 |
+
+### ダッシュボードの散布図の軸
+
+縦軸と横軸は、次の6項目から別々に選ぶ（`dashboard.py` の `AXES`）。初期表示は縦軸 KS値 D、横軸 最多クラスの割合。
+「縦横を入れ替え」ボタンで2つを入れ替えられる。
+
+| 項目 | 列（`prefix_classes.csv`） | 軸 |
+| --- | --- | --- |
+| KS値 D | `ks_distance` | 線形 0〜1 |
+| 最多クラスのフロー数の割合 | `top_class_flow_share` | 線形 0〜100% |
+| x*（Dが最大となるフローサイズ） | `x_star` | 対数 |
+| フロー数 | `flows` | 対数 |
+| パケット数 | `packets` | 対数 |
+| バイト数 | `bytes` | 対数 |
+
+- 対数軸の範囲は、全選定方法の全点を含む10の累乗の区間（絞り込みで軸は動かない）。目盛りは最大7つで、両端に必ず付く。
+- D=0 のPrefixの x* は定義されないので、x* を軸に選ぶとその点は描かず、描かなかった点の数を図の下に示す。
+- フロー数・パケット数・バイト数は `classify` でKS出力と一致を確認した値なので、フローサイズKSのダッシュボードの表と同じ値になる。
 
 論文用の図は幅150 mm。行ラベルは「Prefix D=… n=…」で、`many_ports_syn` のPrefixには ◆ を付ける。
 
 ## 証拠の範囲
 
 合成データで、対応表の検証、クラス構成と割合の合計、主なクラスと目印の判定、入力のハッシュ照合、
-図とダッシュボードの生成を検証した。202604081400 の実データでの分類と結果の確認は別途行う。
+図とダッシュボードの生成（散布図の軸の切り替え、件数のKS出力との照合を含む）を検証した。202604081400 の実データでの分類と結果の確認は別途行う。
