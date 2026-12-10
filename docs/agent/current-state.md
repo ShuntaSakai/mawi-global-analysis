@@ -14,17 +14,46 @@ and unique targets 2 for `syn_to_rst`. See the
 [execution runbook](../guide/real-data-execution-runbook.md) for preparation
 and storage boundaries.
 
-## CAIDA ingest (2026-12-08)
+## CAIDA ingest (2026-12-08, scaled 2026-12-10)
 
-CAIDA 2024-07-18 19:00 UTC (160 GB, Ethernet, header-only, ~59 Gbps) carries ~29%
-of packets in MPLS. `scripts/decap_mpls.py` (`mpls-decap-v1`) strips label stacks
-in front of IPv4/IPv6 before `run_pipeline.py`, so flows and Aguri3 see the same
-packets with no pipeline/BPF/config change. `flow.py` now counts capture-truncated
-frames that dpkt cannot decode at the Ethernet layer as
-`capture_truncated_undecodable`. Window length and memory (≈1 KB per flow, 61 GiB
-lab PC) are still open. See [the CAIDA ingest guide](../guide/caida-ingest.md);
-do not use `extract_capture_window.py` on header-only traces (it overwrites the
-original length).
+CAIDA 2024-07-18 19:00 UTC (160 GiB, Ethernet, header-only, ~59 Gbps) carries ~29%
+of packets in MPLS. `scripts/decap_mpls.py` (`mpls-decap-v2`; v2 keeps the
+observed original length) strips label stacks in front of IPv4/IPv6 before
+`run_pipeline.py`, so flows and Aguri3 see the same packets with no
+pipeline/BPF/config change. `flow.py` counts capture-truncated frames that dpkt
+cannot decode at the Ethernet layer as `capture_truncated_undecodable`. Do not use
+`extract_capture_window.py` on header-only traces (it overwrites the original
+length).
+
+The 15-minute window (~7.4e9 packets, ~2.1e8 flows) is processed with two
+byte-identical scale-outs:
+
+- `run_pipeline.py --flow-partitions N --flow-workers W [--flow-scratch DIR]`
+  routes packets by unordered IP pair (`flow_partition.py`, `ip-pair-crc32-v1`),
+  aggregates partitions in parallel with the unchanged `flow.py` and merges by
+  original record index. `flows.csv` and `flow_manifest.json` equal the
+  single-process cache (same fingerprint); `flow_partition_run.json` records the
+  run. `flow_stage.py` is deliberately unchanged because Random's implementation
+  identity hashes it. No-timeout profiles only.
+- `streaming_stages.py` replaces the whole-table reads of membership,
+  scan-stats, scan-labels and the label-artifact check (1e6-row chunks, sender
+  buckets for scan windows). `membership.py`, `scan_windows.py` and
+  `scan_labels.py` are unchanged (hashed by two-stage and Random identities).
+  `scripts/verify_streaming_stages.py` rebuilds a finished run's artifacts and
+  compares hashes.
+
+Real-data checks: partitioned flows matched the single-process cache for CAIDA
+1 min (14,509,218 flows; 26m50s vs 3h26m) and MAWI 202604081400 (35,866,348
+flows); chunked stages matched both a whole-table recomputation (CAIDA 1 min,
+681 MB vs 18.1 GB) and the old-code MAWI run `agurim-ipv4-tcp-udp-v4`. The
+CAIDA 1-minute data was made with `mpls-decap-v1`; its analysis numbers must not
+be mixed with v2 results. The 15-minute resource and disk plan and the
+production commands are in [the CAIDA ingest guide](../guide/caida-ingest.md).
+
+`tests/test_aguri_two_stage_c.py::test_legacy_quickmerge_and_multiblock_controls_match`
+fails intermittently (1 of 20 runs on 2026-12-10): with `-H 10` the aguri3
+producer/consumer scheduling changes the discounted packet total (3700 vs 7300).
+It predates this work.
 
 ## Removed workflows (2026-12-08)
 
