@@ -3,7 +3,7 @@
 [通信構成](port-composition.md)（`port-composition-v2`）の出力を、手書きの対応表で通信クラス
 （web・dns・vpn など）に分類し、KS値 D と並べた図とダッシュボードを作る。
 `classify`（選定方法ごとの分類）と `render`（図）は分かれている。どちらも保存済みの出力だけを
-読み、フローやPCAPは読まない。入力が小さいので、Macにコピーしてから実行してよい。
+読み、フローやPCAPは読まない。集計出力をMacにコピーして実行できる。
 
 ## 研究上の定義
 
@@ -89,3 +89,89 @@ uv run python -m mawi_global_analysis.traffic_class render \
 
 合成データで、対応表の検証、クラス構成と割合の合計、主なクラスと目印の判定、入力のハッシュ照合、
 図とダッシュボードの生成（散布図の軸の切り替え、件数のKS出力との照合を含む）を検証した。202604081400 の実データでの分類と結果の確認は別途行う。
+
+## 通信クラス・ポート詳細分析
+
+`render` に `--input` ごとに対応する `--composition` を1つ指定すると、ダッシュボードの下部に
+ポート詳細が加わる。対応付けには dataset・run・selection run・選定方法と manifest の
+SHA-256 を使うため、引数の順序は任意。従来どおり `--input` のみでも散布図と論文用の図を生成できる。
+
+### IANA登録簿の保存
+
+[IANA公式登録簿](https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml)
+のCSVと取得記録を一緒に保存する。例えば以下を実行し、生成したファイルを `--iana-registry` に指定する。
+実験を再現する場合は保存した同じCSVと取得記録を使う。
+
+```bash
+SNAPSHOT="data/iana/$(date -u +%Y%m%dT%H%M%SZ)"
+IANA="$SNAPSHOT/service-names-port-numbers.csv"
+URL=https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.csv
+
+mkdir -p data/iana
+mkdir "$SNAPSHOT" &&
+  curl --fail --location --remove-on-error --output "$IANA" "$URL" &&
+  uv run python - "$IANA" "$URL" <<'PY'
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+csv_path = Path(sys.argv[1])
+record = {
+    'source_url': sys.argv[2],
+    'retrieved_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    'sha256': hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+}
+with csv_path.with_suffix('.csv.json').open('x', encoding='utf-8') as stream:
+    json.dump(record, stream, indent=2)
+    stream.write('\n')
+PY
+```
+
+隣接する `<ファイル名>.csv.json` があれば SHA-256、公式URL、タイムゾーン付き取得日時を確認し、
+使用した登録簿の情報を `figures.json` とHTMLに記録する。CSVだけを指定した場合はハッシュを計算し、
+取得日時は欠損として記録する。`--iana-registry` を省略してもポート番号と件数を閲覧できる。
+レンダリング時と閲覧時はオフラインで動作する。
+
+### MAWI 202604081400 の保存済み集計から生成
+
+```bash
+D=202604081400
+R="results/$D"
+uv run python -m mawi_global_analysis.traffic_class render \
+  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4" \
+  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4" \
+  --input "$R/traffic-class-random24-n30-s20260408" \
+  --composition "$R/port-composition-agurim-ipv4-tcp-udp-v4" \
+  --composition "$R/port-composition-canonical-2stage-flow-t1-h0-v4" \
+  --composition "$R/port-composition-random24-n30-s20260408" \
+  --iana-registry "$IANA" \
+  --output "$R/traffic-class-figures-port-details"
+```
+
+CAIDAでは `R` と各bundleのパスを実際のCAIDA出力に置き換え、同じコマンドを使う。比較するbundleは
+同じdataset・canonical run・クラスルールを使ったものをそろえる。traffic-class bundleが未保存なら、
+既存の port-composition-v2 bundleと、それに対応する保存済みKS bundleから、上記の `classify` で先に作成する。
+選定方法が1つまたは2つの場合は、対応する組だけを渡す。
+
+### 詳細の読み方と整合性
+
+- 選定方法とCIDRの組を選ぶ。Overallは各入力の **Overall行** から作り、プロトコル・ポート別の
+  フロー数・パケット数・バイト数が一致するときに共有する。同じフローが複数のPrefixに属しうる。
+  各入力の元runのmanifestとキャプチャのハッシュ、保存済みのサービスポート判定ルールの一致も確認する。
+- 各対象の同一（プロトコル, サービスポート）の件数をrole間で合算する。traffic-class の
+  `summary.json` に保存された分類表の全文とハッシュを使い、全クラスの3指標を
+  `class_composition.csv`、全クラス合計を `prefix_classes.csv` と照合する。入力manifestとCSVの
+  ハッシュ、各行の識別情報も照合し、不一致なら出力前に停止する。
+- 使用する指標を選ぶとクラス構成、表の順位、クラス内・対象全体の割合が更新される。割合は
+  整数の件数から求め、分母が0なら「—」とする。各表は展開後に最大10行ずつ表示する。
+  検索は表示行を絞り込み、順位と分母は集計対象全体に対する値を保つ。CSV出力には検索条件や
+  ページにかかわらず対象の全行が入る。件数は正確な十進表記で出力する。
+- `other_registered` は IANAの区分と割当状況で展開できる。IANAはプロトコル別の単一ポート・
+  範囲を照合して、該当するサービス名と説明を表示する。プロトコル指定のない記録は固有記録が
+  ない場合に使い、明記された未割当・予約済みと、割当を判断できない記録や記載のないポートを
+  区別する。複数の記録で割当状況が一致しない場合は「その他・登録情報不明」と表示する。
+  IANAの情報は通信クラスの構成比に影響しない。
+- `undetermined` はサービスポート空欄のTCP・UDP別件数。両端のポートは `composition.csv` に
+  保存されていないため復元できない。観測されたポート0は他の明示された番号と同様に扱う。

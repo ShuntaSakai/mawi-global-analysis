@@ -17,9 +17,12 @@ def main(argv: list[str] | None = None) -> int:
     classify.add_argument('--rule', type=Path, default=None,
                           help='class table YAML (default configs/traffic-classes.yaml)')
     classify.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
-    render = commands.add_parser('render', help='heatmap and stacked bars per bundle, one scatter dashboard')
+    render = commands.add_parser('render', help='figures and scatter dashboard with optional port details')
     render.add_argument('--input', type=Path, action='append', required=True,
                         help='traffic-class bundle; repeat for up to three selection methods')
+    render.add_argument('--composition', type=Path, action='append',
+                        help='matching port-composition-v2 bundle; repeat once per input to enable port details')
+    render.add_argument('--iana-registry', type=Path, help='local IANA CSV snapshot for port details')
     render.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     render.add_argument('--font', default=None)
     render.add_argument('--font-file', type=str, default=None)
@@ -32,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f'wrote {path}')
         else:
             from .dashboard import render_all
-            path = render_all(args.input, args.output, font=args.font, font_file=args.font_file, dpi=args.dpi)
+            path = render_all(args.input, args.output, font=args.font, font_file=args.font_file, dpi=args.dpi,
+                              compositions=args.composition, iana_registry=args.iana_registry)
             print(f'wrote figures and dashboard to {path}')
     except (OSError, ValueError, RuntimeError) as error:
         print(f'error: {error}', file=sys.stderr)

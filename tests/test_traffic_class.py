@@ -180,6 +180,7 @@ def test_render_figures_and_dashboard_through_cli(saved, tmp_path, font, capsys)
     html = (figures / 'dashboard.html').read_text()
     data = json.loads(html.split('const DATA = ', 1)[1].split(';\n', 1)[0])
     assert data['methods'] == ['volume', 'random24']
+    assert 'port-detail-data' not in html
     assert {(p['method'], p['prefix']) for p in data['points']} == {(0, A), (0, B), (1, SEL)}
     # Selectable scatter axes: the KS table's numeric columns plus the top-class share.
     assert [a['key'] for a in data['axes']] == ['d', 'x', 'xStar', 'n', 'packets', 'bytes']
@@ -202,3 +203,33 @@ def test_render_figures_and_dashboard_through_cli(saved, tmp_path, font, capsys)
             str(tmp_path / 'dup'), '--font', font]
     assert main(same) == 1 and 'selection methods must differ' in capsys.readouterr().err
     assert not (tmp_path / 'dup').exists()
+
+
+def test_render_optional_port_details(saved, tmp_path, font, capsys):  # noqa: F811
+    composition, ks = _bundles(saved, tmp_path)
+    tc = analysis.export(analysis.classify(composition, ks), tmp_path / 'classes')
+    output = tmp_path / 'details'
+    registry = tmp_path / 'iana.csv'
+    registry.write_text('Service Name,Port Number,Transport Protocol,Description\n'
+                        'fixture,443,tcp,</script><em>untrusted</em>\n')
+    args = ['render', '--input', str(tc), '--output', str(output), '--font', font, '--dpi', '60']
+    assert main([*args, '--iana-registry', str(registry)]) == 1
+    assert '--composition' in capsys.readouterr().err
+    assert not output.exists()
+    assert main([*args, '--composition', str(composition), '--iana-registry', str(registry)]) == 0
+    html = (output / 'dashboard.html').read_text()
+    data = json.loads(html.split('id="port-detail-data" type="application/json">', 1)[1].split('</script>', 1)[0])
+    assert '通信クラス・ポート詳細分析' in html
+    assert data['classes'] == list(analysis.load_rule()[0].order)
+    assert any(['fixture', '</script><em>untrusted</em>'] in entry[2] for entry in data['registrations'])
+    assert '</script><em>untrusted</em>' not in html
+    provenance = json.loads((output / 'figures.json').read_text())['port_details']
+    assert provenance['iana_registry']['sha256'] == sha256_file(registry)
+    assert provenance['compositions'][0]['composition_sha256'] == sha256_file(composition / 'composition.csv')
+    with (composition / 'composition.csv').open('a') as stream:
+        stream.write('tampered')
+    out_bad = tmp_path / 'invalid'
+    assert main(['render', '--input', str(tc), '--composition', str(composition),
+                 '--output', str(out_bad)]) == 1
+    assert 'composition.csv missing or sha256 mismatch' in capsys.readouterr().err
+    assert not out_bad.exists()

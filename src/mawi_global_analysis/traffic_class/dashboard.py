@@ -23,6 +23,7 @@ from mawi_global_analysis.hashing import sha256_file
 
 from .analysis import load_bundle
 from .figure import CATEGORICAL, class_colors, heatmap, row_label, save, stacked
+from .port_details import browser_integer, build_port_details, script_json
 
 METHOD_COLORS = {'light': CATEGORICAL[:3], 'dark': ('#338ced', '#e76624', '#00a888')}
 _OVERALL_KEYS = ('flows', 'packets', 'bytes', 'dominant_class', 'top_class', 'top_class_flow_share')
@@ -38,6 +39,24 @@ AXES = (
     {'key': 'bytes', 'label': 'バイト数', 'scale': 'log', 'format': 'integer'},
 )
 DEFAULT_AXES = {'x': 'x', 'y': 'd'}
+
+_PORT_DETAIL_SECTION = """<section id="port-details" aria-labelledby="port-detail-heading">
+<h2 id="port-detail-heading">通信クラス・ポート詳細分析</h2>
+<div class="filters">
+<label>Prefix選定方法 <select id="port-method"></select></label>
+<label>対象Prefix <select id="port-prefix"></select></label>
+<label>集計指標 <select id="port-metric">
+<option value="0">フロー数</option><option value="1">パケット数</option><option value="2">バイト数</option>
+</select></label>
+</div>
+<div class="filters">
+<label>ポート・プロトコル・サービス名で検索 <input id="port-search" type="search" placeholder="例: tcp 443"></label>
+<button id="port-export" type="button">対象の全件をCSV出力</button>
+</div>
+<p class="note">IANA登録名はポート番号に対する登録情報です。観測通信のアプリケーションは特定できません。</p>
+<details><summary>IANA登録簿の出典</summary><p class="note" id="port-source"></p></details>
+<div id="port-results"></div>
+</section>"""
 
 
 def _check_inputs(bundles: list[dict]) -> None:
@@ -70,9 +89,9 @@ def _points(bundles: list[dict]) -> list[dict]:
             points.append({
                 'method': index, 'prefix': row['prefix'], 'd': distance,
                 'x': float(row['top_class_flow_share']), 'top': row['top_class'],
-                'dominant': row['dominant_class'], 'n': int(row['flows']),
-                'packets': int(row['packets']), 'bytes': int(row['bytes']),
-                'xStar': int(row['x_star']) if distance > 0 else None,
+                'dominant': row['dominant_class'], 'n': browser_integer(int(row['flows'])),
+                'packets': browser_integer(int(row['packets'])), 'bytes': browser_integer(int(row['bytes'])),
+                'xStar': browser_integer(int(row['x_star'])) if distance > 0 else None,
                 'flag': row['many_ports_syn'] == 'True', 'key': row['top_key'],
                 'keyShare': float(row['top_key_flow_share']) if row['top_key_flow_share'] else None,
                 'server': row['server_flow_share'], 'client': row['client_flow_share'],
@@ -81,12 +100,19 @@ def _points(bundles: list[dict]) -> list[dict]:
     return points
 
 
-def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], target: Path) -> None:
+def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], target: Path, *,
+                    port_details: dict | None = None) -> None:
     methods = [b['summary']['selection_method'] for b in bundles]
     order = bundles[0]['order']
     colors = class_colors(order)
-    data = json.dumps({'methods': methods, 'axes': AXES, 'defaultAxes': DEFAULT_AXES,
-                       'points': _points(bundles)}, ensure_ascii=False)
+    data = script_json({'methods': methods, 'axes': AXES, 'defaultAxes': DEFAULT_AXES,
+                        'points': _points(bundles)})
+    detail_section, detail_scripts = '', ''
+    if port_details is not None:
+        detail_section = _PORT_DETAIL_SECTION
+        script = Path(__file__).with_name('port_detail_view.js').read_text(encoding='utf-8')
+        detail_scripts = (f'<script id="port-detail-data" type="application/json">{script_json(port_details)}'
+                          f'</script>\n<script>\n{script}</script>')
     light, dark = METHOD_COLORS['light'], METHOD_COLORS['dark']
     css_vars = lambda palette: ''.join(f'--m{i}:{c};' for i, c in enumerate(palette))  # noqa: E731
     figures = []
@@ -130,6 +156,20 @@ th,td{{border-bottom:1px solid var(--grid);padding:3px 8px;text-align:right}}
 td:nth-child(1),td:nth-child(2),td:nth-child(9),td:nth-child(10),td:nth-child(11){{text-align:left}}
 button{{font-size:13px}} #skipped{{min-height:1em}}
 img{{width:100%;max-width:900px;display:block;margin:12px 0;background:#fff}}
+img[hidden]{{display:none}}
+#port-details{{margin-top:32px;border-top:1px solid var(--axis)}}
+#port-details details{{margin:6px 0;padding:6px 0;border-bottom:1px solid var(--grid)}}
+#port-details details details{{margin-left:16px;border-bottom:0}}
+#port-details summary{{cursor:pointer}}
+#port-details summary span{{margin-left:12px;color:var(--text-secondary);font-variant-numeric:tabular-nums}}
+#port-details summary meter{{width:100px;margin-left:12px}}
+#port-details h3{{font-size:14px;margin:16px 0 4px}}
+#port-source{{overflow-wrap:anywhere}}
+.port-table-scroll{{overflow-x:auto}}
+#port-details table{{width:100%;margin-bottom:4px;font-variant-numeric:tabular-nums}}
+#port-details .port-text{{text-align:left;min-width:6em;white-space:pre-line;overflow-wrap:anywhere}}
+#port-details .port-number{{text-align:right;white-space:nowrap}}
+.port-pagination{{display:flex;align-items:center;gap:10px;margin:8px 0}}
 </style></head><body><div class="viz-root">
 <h1>通信クラス構成とKS値（各Prefix）</h1>
 <p class="meta">{meta}</p>
@@ -147,6 +187,7 @@ KS値 D はOverallとのフローサイズ分布の記述的な距離で、p値�
 <p class="note">クラスの色: {legend}</p>
 <select id="figure">{options}</select>
 {imgs}
+{detail_section}
 <script>
 const DATA = {data};
 const W = 820, H = 460, M = {{l: 64, r: 16, t: 12, b: 44}};
@@ -172,7 +213,8 @@ swapButton.addEventListener('click', () => {{ [state.x, state.y] = [state.y, sta
 filters.appendChild(swapButton);
 DATA.methods.forEach((m, i) => {{
   const label = document.createElement('label');
-  label.innerHTML = `<input type="checkbox" checked data-m="${{i}}"><span class="dot" style="background:var(--m${{i}})"></span>${{m}}`;
+  label.innerHTML = `<input type="checkbox" checked data-m="${{i}}"><span class="dot" style="background:var(--m${{i}})"></span>`;
+  label.append(m);
   filters.appendChild(label);
 }});
 const sel = document.createElement('label');
@@ -186,11 +228,18 @@ filters.addEventListener('change', e => {{
   draw();
 }});
 function fmt(v, d = 3) {{ return v === null || v === '' ? '—' : (+v).toFixed(d); }}
+const fmtCount = v => BigInt(v).toLocaleString();
+const escapeText = v => String(v).replace(/[&<>]/g, c => ({{'&': '&amp;', '<': '&lt;', '>': '&gt;'}})[c]);
 function fmtValue(a, v) {{
   if (v === null || v === undefined) return '—';
   if (a.format === 'percent') return (v * 100).toFixed(1) + '%';
   if (a.format === 'fixed') return v.toFixed(4);
-  return v.toLocaleString();
+  return fmtCount(v);
+}}
+function compareAxis(a, b, axis) {{
+  const first = a[axis.key], second = b[axis.key];
+  if (axis.format !== 'integer') return second - first;
+  return BigInt(second) > BigInt(first) ? 1 : BigInt(second) < BigInt(first) ? -1 : 0;
 }}
 const usable = (p, a) => p[a.key] !== null && p[a.key] !== undefined && (a.scale !== 'log' || p[a.key] > 0);
 // Returns {{to: value -> [0, 1], ticks: [value], label(parent, value)}}. Log axes cover whole decades of
@@ -245,30 +294,33 @@ function draw() {{
     const hit = el('circle', {{cx: x, cy: y, r: 10, fill: 'transparent'}}, plot);
     hit.addEventListener('mousemove', e => {{
       tip.style.display = 'block'; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px';
-      tip.innerHTML = `<b>${{p.prefix}}</b>（${{DATA.methods[p.method]}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
-        `フロー ${{p.n.toLocaleString()}} / パケット ${{p.packets.toLocaleString()}} / バイト ${{p.bytes.toLocaleString()}}<br>` +
-        `最多クラス ${{p.top}}: ${{fmt(p.x * 100, 1)}}%（主なクラス ${{p.dominant}}）<br>最多キー ${{p.key || '—'}}: ${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}<br>` +
+      tip.innerHTML = `<b>${{escapeText(p.prefix)}}</b>（${{escapeText(DATA.methods[p.method])}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
+        `フロー ${{fmtCount(p.n)}} / パケット ${{fmtCount(p.packets)}} / バイト ${{fmtCount(p.bytes)}}<br>` +
+        `最多クラス ${{escapeText(p.top)}}: ${{fmt(p.x * 100, 1)}}%（主なクラス ${{escapeText(p.dominant)}}）<br>最多キー ${{escapeText(p.key || '—')}}: ${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}<br>` +
         `server ${{fmt(p.server)}} / client ${{fmt(p.client)}} / 1パケット ${{p.single === null ? '—' : fmt(p.single)}}${{p.flag ? '<br>◇ 多数のポートへのSYN' : ''}}`;
     }});
     hit.addEventListener('mouseleave', () => {{ tip.style.display = 'none'; }});
   }}
-  document.querySelector('#table tbody').innerHTML = shown.slice().sort((a, b) => b[ay.key] - a[ay.key] || b.d - a.d).map(p =>
-    `<tr><td>${{DATA.methods[p.method]}}</td><td>${{p.prefix}}</td><td>${{fmt(p.d, 4)}}</td><td>${{fmtValue(AXES.xStar, p.xStar)}}</td>` +
-    `<td>${{p.n.toLocaleString()}}</td><td>${{p.packets.toLocaleString()}}</td><td>${{p.bytes.toLocaleString()}}</td><td>${{fmt(p.x * 100, 1)}}%</td>` +
-    `<td>${{p.top}}</td><td>${{p.dominant}}</td><td>${{p.key || '—'}}</td><td>${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}</td>` +
+  document.querySelector('#table tbody').innerHTML = shown.slice().sort((a, b) => compareAxis(a, b, ay) || b.d - a.d).map(p =>
+    `<tr><td>${{escapeText(DATA.methods[p.method])}}</td><td>${{escapeText(p.prefix)}}</td><td>${{fmt(p.d, 4)}}</td><td>${{fmtValue(AXES.xStar, p.xStar)}}</td>` +
+    `<td>${{fmtCount(p.n)}}</td><td>${{fmtCount(p.packets)}}</td><td>${{fmtCount(p.bytes)}}</td><td>${{fmt(p.x * 100, 1)}}%</td>` +
+    `<td>${{escapeText(p.top)}}</td><td>${{escapeText(p.dominant)}}</td><td>${{escapeText(p.key || '—')}}</td><td>${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}</td>` +
     `<td>${{p.single === null ? '—' : fmt(p.single)}}</td><td>${{p.flag ? '◇' : ''}}</td></tr>`).join('');
 }}
 const figureSelect = document.getElementById('figure');
 function showFigure() {{ document.querySelectorAll('img[data-figure]').forEach(i => {{ i.hidden = i.dataset.figure !== figureSelect.value; }}); }}
 figureSelect.addEventListener('change', showFigure);
 showFigure(); draw();
-</script></div></body></html>
+</script>
+{detail_scripts}
+</div></body></html>
 '''
     target.write_text(html, encoding='utf-8')
 
 
 def render_all(inputs: list[Path], output: Path, *, font: str | None = None, font_file: Path | None = None,
-               dpi: int = 300) -> Path:
+               dpi: int = 300, compositions: list[Path] | None = None,
+               iana_registry: Path | None = None) -> Path:
     bundles = [load_bundle(path) for path in inputs]
     _check_inputs(bundles)
     target = Path(output).expanduser()
@@ -277,6 +329,14 @@ def render_all(inputs: list[Path], output: Path, *, font: str | None = None, fon
     target = target.resolve()
     if not target.parent.is_dir():
         raise FileNotFoundError(f'parent directory does not exist: {target.parent}')
+    details, details_provenance = None, {}
+    if compositions is not None:
+        details, provenance = build_port_details(bundles, compositions, iana_registry)
+        details.update(dataset=bundles[0]['summary']['dataset_id'], methods=[
+            b['summary']['selection_method'] for b in bundles], registry=provenance['iana_registry'])
+        details_provenance['port_details'] = provenance
+    elif iana_registry is not None:
+        raise ValueError('--iana-registry requires --composition')
     family = resolve_font(font, font_file)
     with tempfile.TemporaryDirectory(prefix='.traffic-class-figures-', dir=target.parent) as temporary:
         work = Path(temporary) / 'figures'
@@ -288,11 +348,12 @@ def render_all(inputs: list[Path], output: Path, *, font: str | None = None, fon
                                                f'Traffic classes heatmap ({method})', dpi)
             images[f'stacked_{method}'] = save(stacked(bundle, family), family, work / f'stacked_{method}',
                                                f'Traffic classes stacked bars ({method})', dpi)
-        write_dashboard(bundles, images, work / 'dashboard.html')
+        write_dashboard(bundles, images, work / 'dashboard.html', port_details=details)
         (work / 'figures.json').write_text(json.dumps({
             'inputs': [{'path': str(b['path']), 'summary_sha256': b['summary_sha256'],
                         'selection_method': b['summary']['selection_method']} for b in bundles],
             'font': family, 'dpi': dpi,
+            **details_provenance,
             'files': {name: {'sha256': sha256_file(work / name)}
                       for name in sorted(p.name for p in work.iterdir())},
         }, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
