@@ -217,12 +217,20 @@ Phase 1 の13クラスの bundle と、KS が参照する保存済み run・cano
 IPv4 TCP/UDP の全フロー。サイズは `packet_count`。各 native Prefix は `src_ip OR dst_ip` で
 数え、同じ Prefix 内の両端は1件、別々の Prefix に属するフローはそれぞれ1件となる。
 
+以下は3つの選定方法を新規集計する例。フロー数基準の manifest が欠けていて、他の方法の出力が既にある
+場合は、[フロー数基準だけを再開するコマンド](#元の選定-run-の-manifest-がない場合)を使う。
+
 ```bash
 R=results/202604081400
 (
   for selection in agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0-v4 random24-n30-s20260408; do
+    phase2_args=()
+    if [[ "$selection" == canonical-2stage-flow-t1-h0-v4 ]]; then
+      phase2_args+=(--use-saved-selection)
+    fi
     uv run python -m mawi_global_analysis.traffic_class_size aggregate \
       --root "$PWD" \
+      "${phase2_args[@]}" \
       --ks-bundle "$R/flow-size-ks-$selection" \
       --composition "$R/port-composition-$selection" \
       --traffic-class "$R/traffic-class-$selection-classes-v2" \
@@ -242,6 +250,26 @@ CAIDA でも同じ CLI を使う。`R` を対象データセットの `results` 
 `--ks-bundle`・`--composition`・`--traffic-class` にそのデータセットの対応する保存先を渡す。
 dataset、canonical run と選定 run は保存済みの bundle から取得する。絶対パスを含む manifest は、
 記録先に保存済み入力がある研究室 PC で実行する。
+
+### 元の選定 run の manifest がない場合
+
+`--use-saved-selection` を指定すると、別の選定 run の `run_manifest.json` がない場合に限り、
+保存済み KS bundle の native Prefix 一覧を使う。manifest がある場合は従来どおり直接照合する。
+KS の記録で所属ファイルのハッシュ・Prefix ごとの所属件数・flow_id 指紋がすべて一致していることを前提とする。
+今回の集計では canonical CSV から所属を再計算し、各 Prefix の集計値・度数・KS と native 所属総件数を照合する。
+過去の記録は `provenance.selection_run` に、今回の経路と照合結果は `provenance.selection_reuse` に記録する。
+元の所属ファイルと flow_id 指紋との直接照合は今回の検証に含まれない。
+
+```bash
+R=results/202604081400
+RUN=canonical-2stage-flow-t1-h0-v4
+uv run python -m mawi_global_analysis.traffic_class_size aggregate \
+  --root "$PWD" --use-saved-selection \
+  --ks-bundle "$R/flow-size-ks-$RUN" \
+  --composition "$R/port-composition-$RUN" \
+  --traffic-class "$R/traffic-class-$RUN-classes-v2" \
+  --output "$R/traffic-class-size-$RUN"
+```
 
 | 集計出力 | 内容 |
 | --- | --- |

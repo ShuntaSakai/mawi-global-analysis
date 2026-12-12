@@ -24,7 +24,7 @@ membership edges; whether the flow IDs also agree is recorded.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -165,6 +165,39 @@ def _true(values: pd.Series) -> pd.Series:
     return values.astype(str).str.strip().str.lower().isin(['true', '1'])
 
 
+def _selection_manifest_path(root: Path, dataset_id: str, run_name: str) -> Path:
+    if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
+        raise ValueError('selection run name must be a single non-empty name')
+    return root / 'results' / dataset_id / run_name / 'run_manifest.json'
+
+
+def _selection_manifest_missing(root: Path, dataset_id: str, run_name: str) -> bool:
+    manifest = _selection_manifest_path(root, dataset_id, run_name)
+    # Only an absent entry under a real directory qualifies for reuse. A
+    # dangling symlink in the path must still fail on the direct path.
+    for path in (manifest, *manifest.parents):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        return path != manifest and path.is_dir()
+    return False
+
+
+def _native_prefixes(values: Iterable[str]) -> list[str]:
+    selected = []
+    for value in values:
+        network = ipaddress.ip_network(value, strict=True)
+        if network.version != 4 or str(network) != value:
+            raise ValueError(f'selection run: invalid IPv4 native prefix: {value}')
+        if value in selected:
+            raise ValueError(f'selection run: duplicate selected prefix: {value}')
+        selected.append(value)
+    if not selected:
+        raise ValueError('selection run has no selected native prefix')
+    return selected
+
+
 def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int,
                         verify_content_hashes: bool) -> tuple[list[str], dict[str, tuple[int, int]],
                                                               dict[str, Any], dict[str, Path]]:
@@ -174,9 +207,7 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
     schema can be applied to the main run's flows. ``prefixes.csv`` is always
     verified against its recorded SHA-256 (it is small).
     """
-    if not run_name or Path(run_name).name != run_name or run_name in ('.', '..'):
-        raise ValueError('selection run name must be a single non-empty name')
-    manifest_path = root / 'results' / dataset_id / run_name / 'run_manifest.json'
+    manifest_path = _selection_manifest_path(root, dataset_id, run_name)
     try:
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
@@ -204,16 +235,7 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
     chosen = ledger.loc[_true(ledger.selected_for_analysis)]
     if 'analysis_scope' in chosen.columns and not chosen.analysis_scope.eq('native').all():
         raise ValueError('selection run: selected prefixes must have native scope')
-    selected = []
-    for value in chosen.prefix:
-        network = ipaddress.ip_network(value, strict=True)
-        if network.version != 4 or str(network) != value:
-            raise ValueError(f'selection run: invalid IPv4 native prefix: {value}')
-        if value in selected:
-            raise ValueError(f'selection run: duplicate selected prefix: {value}')
-        selected.append(value)
-    if not selected:
-        raise ValueError('selection run has no selected native prefix')
+    selected = _native_prefixes(chosen.prefix)
 
     saved = {prefix: [0, 0] for prefix in selected}
     native_rows = 0
@@ -287,13 +309,18 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
                 verify_content_hashes: bool = True,
                 progress: Callable[[str, int], None] | None = None,
                 selection_run: str | None = None, extra_columns: tuple[str, ...] = (),
-                on_chunk: Callable[[FlowBatch], None] | None = None) -> AnalysisResult:
+                on_chunk: Callable[[FlowBatch], None] | None = None,
+                saved_selection_prefixes: tuple[str, ...] | None = None) -> AnalysisResult:
     """Validate the saved run and return exact frequencies and KS per native prefix.
 
     ``on_chunk`` receives every IPv4 chunk (:class:`FlowBatch`) with the same
     rows and prefix membership used for the KS populations, so other
     aggregations share this flow definition and validation. Its results are
     only trustworthy once this function returns without error.
+
+    ``saved_selection_prefixes`` is for Phase 2 when a separate selection run's
+    manifest is absent. The caller verifies the KS bundle that supplies the
+    prefixes and checks the recomputed populations against its saved results.
     """
     if type(chunksize) is not int or chunksize < 1:
         raise ValueError('chunksize must be a positive integer')
@@ -302,6 +329,10 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
         raise ValueError(f'unknown flow column: {unknown[0]}')
     columns = FLOW_USE + tuple(dict.fromkeys(c for c in extra_columns if c not in FLOW_USE))
     root = Path(root).expanduser().resolve()
+    reuse_selection = saved_selection_prefixes is not None
+    if reuse_selection and (not selection_run or not verify_content_hashes or
+                            not _selection_manifest_missing(root, dataset_id, selection_run)):
+        raise ValueError('saved Prefixes require an absent selection run manifest and content hash verification')
     tracked = _input_paths(root, dataset_id, run_name)
     before = _file_state({k: v for k, v in tracked.items() if v.is_file()})
     info = inspect_run(root, dataset_id, run_name, raw_only=True,
@@ -312,7 +343,9 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
             or _file_state(consumed) != before:
         raise ValueError('an input artifact changed during inspection; rerun on a stable run')
     selection = None
-    if selection_run is None:
+    if reuse_selection:
+        selected = _native_prefixes(saved_selection_prefixes)
+    elif selection_run is None:
         selected = list(info.selected_prefixes)
     else:
         selected, selection_saved, selection, selection_paths = _selection_from_run(
@@ -348,7 +381,7 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
         dst = _ipv4_to_int(chunk.dst_ip[v4], 'flows.dst_ip')
         packets4 = packets.to_numpy(np.int64)[v4]
         bytes4 = byte_counts.to_numpy(np.int64)[v4]
-        ids4 = chunk.flow_id[v4].reset_index(drop=True)
+        ids4 = None if reuse_selection else chunk.flow_id[v4].reset_index(drop=True)
         overall.add(packets4, bytes4)
         src_in, dst_in = {}, {}
         for prefix, low, high in zip(selected, lows, highs):
@@ -357,13 +390,17 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
             mask = src_in[prefix] | dst_in[prefix]
             if mask.any():
                 populations[prefix].add(packets4[mask], bytes4[mask])
-                recomputed[prefix][0] += int(mask.sum())
-                recomputed[prefix][1] = (recomputed[prefix][1] + _fingerprint(ids4[mask])) % 2**64
+                if ids4 is not None:
+                    recomputed[prefix][0] += int(mask.sum())
+                    recomputed[prefix][1] = (recomputed[prefix][1] + _fingerprint(ids4[mask])) % 2**64
         if on_chunk is not None:
             on_chunk(FlowBatch(chunk.loc[v4].reset_index(drop=True), src, dst, packets4, bytes4,
                                src_in, dst_in))
 
-    if selection is None:
+    if reuse_selection:
+        if not _selection_manifest_missing(root, dataset_id, selection_run):
+            raise ValueError('selection run manifest appeared during analysis; rerun using the original selection')
+    elif selection is None:
         saved = _membership_check(info, selected, chunksize, progress)
         for prefix in selected:
             if tuple(recomputed[prefix]) != saved[prefix]:
@@ -426,6 +463,9 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
     }
     if selection is not None:
         provenance['selection_run'] = selection
+    if reuse_selection:
+        provenance['selection'] = f'selected native prefixes of run {selection_run}, supplied from saved KS'
+        provenance['membership_rule'] = 'IPv4 src_ip OR dst_ip in native prefix over the main run flows'
     audit = {'flow_rows': info.entries['flows']['row_count'], 'ipv4_flows': overall.flow_count,
              'ipv6_flows_excluded': ipv6_flows, 'selected_prefix_count': len(selected),
              'membership_rows': info.entries['flow_prefix_membership']['row_count']}

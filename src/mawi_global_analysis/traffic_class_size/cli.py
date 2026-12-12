@@ -16,6 +16,8 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--composition', type=Path, required=True, help='port-composition-v2 bundle')
     aggregate.add_argument('--traffic-class', type=Path, required=True, help='traffic-class-v1 bundle')
     aggregate.add_argument('--chunksize', type=int, default=500_000)
+    aggregate.add_argument('--use-saved-selection', action='store_true',
+                           help='reuse verified KS Prefixes only if the separate selection manifest is absent')
     render = commands.add_parser('render', help='compare saved Phase 2 bundles from a common source run')
     render.add_argument('--input', type=Path, action='append', required=True, help='repeat per selection method')
     render.add_argument('--method', help='selection_method for the two CDFs (default: first input containing Prefix)')
@@ -29,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
             from .analysis import run_bundle
             path = run_bundle(args.root, args.ks_bundle, args.composition, args.traffic_class,
                               args.output, chunksize=args.chunksize,
+                              use_saved_selection=args.use_saved_selection,
                               progress=lambda name, count: print(f'{name}: {count:,}', file=sys.stderr))
         else:
             from .report import render_report

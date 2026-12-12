@@ -261,7 +261,6 @@ def resolve_runs(ks_bundle: dict[str, Any] | None, dataset_id: str, run_name: st
 
 
 def _check_against_ks_bundle(ks_bundle: dict[str, Any], ks: AnalysisResult) -> None:
-    prefixes = [item.prefix for item in ks.prefixes]
     # Same names are not enough: the inputs must be the very same saved artifacts.
     old, now = ks_bundle['provenance'], ks.provenance
     for key in ('source_run_manifest_sha256', 'source_input_sha256'):
@@ -271,6 +270,11 @@ def _check_against_ks_bundle(ks_bundle: dict[str, Any], ks: AnalysisResult) -> N
     for key in ('manifest_sha256', 'prefixes_sha256'):
         if old_sel.get(key) != now_sel.get(key):
             raise ValueError(f'KS bundle selection_run.{key} differs from the current selection run')
+    _check_ks_populations(ks_bundle, ks)
+
+
+def _check_ks_populations(ks_bundle: dict[str, Any], ks: AnalysisResult) -> None:
+    prefixes = [item.prefix for item in ks.prefixes]
     if prefixes != ks_bundle['selected_prefixes']:
         raise ValueError('KS bundle selected prefixes differ from this aggregation')
     overall = ks_bundle['overall']

@@ -185,10 +185,10 @@ def _save_run(root, dataset, flow_specs, prefixes):
     return root, run / 'run_manifest.json', tables
 
 
-def _selection_run(root, name='random-fixture', prefixes=(SEL,)):
+def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fixture'):
     """Random-like run: only prefixes.csv and native membership with sha256."""
     import ipaddress
-    run = root / 'results' / 'fixture' / name
+    run = root / 'results' / dataset / name
     run.mkdir(parents=True)
     ledger = pd.DataFrame({'prefix': list(prefixes), 'selected_for_analysis': [True] * len(prefixes),
                            'analysis_scope': ['native'] * len(prefixes)})
@@ -206,7 +206,7 @@ def _selection_run(root, name='random-fixture', prefixes=(SEL,)):
         frame.to_csv(path, index=False)
         artifacts[key] = {'path': str(path), 'row_count': len(frame), 'sha256': sha256_file(path)}
     (run / 'run_manifest.json').write_text(json.dumps(dict(
-        schema_version='random-prefix-selection-run-v2', status='success', dataset_id='fixture',
+        schema_version='random-prefix-selection-run-v2', status='success', dataset_id=dataset,
         artifacts=artifacts, selection={'method': 'synthetic'})))
 
 

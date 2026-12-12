@@ -15,7 +15,7 @@ from mawi_global_analysis.traffic_class import analysis as tc
 from mawi_global_analysis.traffic_class_size.cli import main
 from mawi_global_analysis.traffic_class_size.metrics import compare
 
-from test_port_composition import A, B, FLOWS, ROOT, _save_run
+from test_port_composition import A, B, FLOWS, ROOT, SEL, _save_run, _selection_run
 
 
 @pytest.mark.parametrize(('overall', 'prefix', 'change'), [
@@ -68,7 +68,8 @@ def update_summary(bundle, update):
     path.write_text(json.dumps(summary))
 
 
-def build_inputs(tmp_path, dataset, method='volume', cls_text=None, *, with_content_hash=True):
+def build_inputs(tmp_path, dataset, method='volume', cls_text=None, *, with_content_hash=True,
+                 selection_run=None, port_verify_content_hashes=True):
     # All named classes plus port zero, undetermined, and a custom saved same-tier rule.
     extra = [(6, 25), (6, 22), (17, 443), (17, 3478), (6, 445), (6, 3306), (17, 0), (6, 2222)]
     flow_specs = [*FLOWS, *((('192.0.2.200', port, '8.8.4.4', 55000, proto, size, None))
@@ -80,12 +81,15 @@ def build_inputs(tmp_path, dataset, method='volume', cls_text=None, *, with_cont
         if with_content_hash or key != 'flows':
             data['artifacts'][key]['sha256'] = sha256_file(path)
     manifest.write_text(json.dumps(data))
-    ks = ks_analysis.export_results(ks_analysis.analyze_run(root, dataset, 'baseline'), tmp_path / 'ks')
+    if selection_run:
+        _selection_run(root, selection_run, (SEL, B), dataset=dataset)
+    ks = ks_analysis.export_results(ks_analysis.analyze_run(
+        root, dataset, 'baseline', selection_run=selection_run), tmp_path / 'ks')
     service = tmp_path / 'saved-service.yaml'
     service.write_text((ROOT / 'configs/port-composition.yaml').read_text().replace(
         'preferred_ports: [51820, 1194, 4500]', 'preferred_ports: [51820, 1194, 4500, 50003]'))
     composition, _ = pc.run_bundle(root, dataset, None, tmp_path / 'pc', selection_method=method,
-                                    ks_bundle=ks, rule_path=service)
+                                    ks_bundle=ks, rule_path=service, verify_content_hashes=port_verify_content_hashes)
     classes = tmp_path / 'saved-class.yaml'
     classes.write_text(cls_text or (ROOT / 'configs/traffic-classes.yaml').read_text().replace(
         'wellknown_max: 1023', 'wellknown_max: 2500'))
@@ -201,8 +205,6 @@ def test_render_uses_only_phase2_bundles(tmp_path):
 
 
 def test_compare_methods_rejects_different_overall_even_with_verified_output_hash(tmp_path):
-    from test_port_composition import SEL, _selection_run
-
     inputs = build_inputs(tmp_path, 'fixture')
     root = inputs[0]
     _selection_run(root)
@@ -270,3 +272,136 @@ def test_pre_phase1_class_table_is_rejected(tmp_path, capsys):
     assert aggregate(inputs, out) == 1
     assert '13 classes' in capsys.readouterr().err
     assert not out.exists()
+
+
+@pytest.mark.parametrize(('dataset', 'with_content_hash'), [
+    ('202604081400', False), ('caida-20240718-1900-1m', True),
+])
+def test_saved_selection_recomputes_same_results_and_separates_evidence(tmp_path, capsys, dataset, with_content_hash):
+    selection_run = 'flow-count-fixture'
+    inputs = build_inputs(tmp_path, dataset, 'flow_count', selection_run=selection_run,
+                          with_content_hash=with_content_hash, port_verify_content_hashes=with_content_hash)
+    direct, reused = tmp_path / 'direct', tmp_path / 'reused'
+    assert aggregate(inputs, direct, '--use-saved-selection') == 0
+    before = json.loads((direct / 'summary.json').read_text())
+    history = json.loads((inputs[1] / 'summary.json').read_text())['provenance']['selection_run']
+    assert 'selection_reuse' not in before['provenance']
+    assert before['provenance']['selection_run'] == history
+
+    (inputs[0] / 'results' / dataset / selection_run).rename(tmp_path / 'unavailable')
+    assert aggregate(inputs, tmp_path / 'default') == 1
+    assert 'selection run manifest unreadable' in capsys.readouterr().err
+    assert not (tmp_path / 'default').exists()
+    assert aggregate(inputs, reused, '--use-saved-selection', '--chunksize', '2') == 0
+    after = json.loads((reused / 'summary.json').read_text())
+    assert before['canonical_flows_sha256'] == after['canonical_flows_sha256']
+    provenance = after['provenance']
+    assert provenance['selection_run'] == history
+    assert history['native_membership_rows'] == 11  # includes an edge in each Prefix for the shared flow
+    assert provenance['selection_reuse'] == {
+        'prefix_source': 'saved_flow_size_ks_bundle',
+        'original_manifest_missing': True,
+        'native_membership_rows_recomputed': 11,
+        'native_membership_rows_match_saved_ks': True,
+        'per_prefix_flow_counts_match_saved_ks': True,
+        'original_membership_content_hash_verified': False,
+        'original_membership_flow_ids_compared': False,
+    }
+    assert after['validation']['ks_packet_count_frequencies']
+    assert after['validation']['phase1_class_flows_packets_bytes']
+    assert after['validation']['ks_original_distance_and_x']
+    for name in ('class_frequencies.csv', 'class_size_stats.csv', 'composition_adjusted_ks.csv'):
+        assert (direct / name).read_bytes() == (reused / name).read_bytes()
+
+
+def _rebind_selection_bundle(inputs, update_history=None):
+    _, ks, composition, traffic_class = inputs
+    digest = sha256_file(ks / 'summary.json')
+
+    def bind_composition(summary):
+        summary['ks_consistency']['ks_bundle']['summary_sha256'] = digest
+        if update_history:
+            update_history(summary['provenance']['selection_run'])
+
+    def bind_traffic_class(summary):
+        summary['inputs']['flow_size_ks']['summary_sha256'] = digest
+        summary['inputs']['port_composition']['summary_sha256'] = sha256_file(composition / 'summary.json')
+
+    update_summary(composition, bind_composition)
+    update_summary(traffic_class, bind_traffic_class)
+
+
+@pytest.mark.parametrize(('change', 'message'), [
+    ('prefixes', 'historical selected Prefixes'),
+    ('native_rows', 'native membership row count'),
+    ('historical_hash_flag', 'historical membership verification'),
+    ('historical_ids_flag', 'historical membership verification'),
+    ('frequencies', 'packet_count frequencies differ'),
+    ('canonical', 'flows: checksum mismatch'),
+    ('ks_summary', 'flow_size_ks summary SHA-256 differs from the Phase 1 input'),
+])
+def test_saved_selection_rejects_inconsistent_evidence(tmp_path, capsys, change, message):
+    inputs = build_inputs(tmp_path, 'fixture', selection_run='flow-count-fixture')
+    root, ks, _, _ = inputs
+    (root / 'results/fixture/flow-count-fixture').rename(tmp_path / 'unavailable')
+    if change == 'frequencies':
+        frequencies = ks / 'frequencies.csv'
+        original = frequencies.read_text()
+        changed = original.replace(f'{B},1,', f'{B},100,', 1)
+        assert original != changed
+        frequencies.write_text(changed)
+        update_summary(ks, lambda s: s['files'][frequencies.name].update(sha256=sha256_file(frequencies)))
+        _rebind_selection_bundle(inputs)
+    elif change == 'canonical':
+        canonical = next(root.glob('data/**/flows.csv'))
+        canonical.write_text(canonical.read_text().replace('55000', '55100', 1))
+    elif change == 'ks_summary':
+        update_summary(ks, lambda s: s.update(note='not the bound KS bundle'))
+    else:
+        def update_history(selection):
+            if change == 'prefixes':
+                selection['selected_prefixes'].reverse()
+            elif change == 'native_rows':
+                selection['native_membership_rows'] += 1
+            elif change == 'historical_ids_flag':
+                selection['membership_flow_ids_match'] = False
+            else:
+                selection['membership_content_hash_verified'] = False
+        update_summary(ks, lambda s: update_history(s['provenance']['selection_run']))
+        _rebind_selection_bundle(inputs, update_history)
+    output = tmp_path / 'rejected'
+    assert aggregate(inputs, output, '--use-saved-selection') == 1
+    assert message in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(('file', 'message'), [
+    ('run_manifest.json', 'selection_run.manifest_sha256 differs'),
+    ('prefixes.csv', 'selection run prefixes: sha256 mismatch'),
+    ('flow_prefix_membership.csv', 'selection run flow_prefix_membership: sha256 mismatch'),
+])
+def test_saved_selection_flag_cannot_bypass_existing_run_checks(tmp_path, capsys, file, message):
+    inputs = build_inputs(tmp_path, 'fixture', selection_run='flow-count-fixture')
+    artifact = inputs[0] / 'results/fixture/flow-count-fixture' / file
+    artifact.write_text(artifact.read_text() + '\n')
+    output = tmp_path / 'rejected'
+    assert aggregate(inputs, output, '--use-saved-selection') == 1
+    assert message in capsys.readouterr().err
+    assert not output.exists()
+
+
+@pytest.mark.parametrize('dangling_path', ['manifest', 'selection_directory'])
+def test_saved_selection_does_not_treat_a_broken_symlink_as_absent(tmp_path, capsys, dangling_path):
+    inputs = build_inputs(tmp_path, 'fixture', selection_run='flow-count-fixture')
+    selection_dir = inputs[0] / 'results/fixture/flow-count-fixture'
+    if dangling_path == 'manifest':
+        manifest = selection_dir / 'run_manifest.json'
+        manifest.rename(tmp_path / 'original_manifest.json')
+        manifest.symlink_to(tmp_path / 'missing.json')
+    else:
+        selection_dir.rename(tmp_path / 'original_selection')
+        selection_dir.symlink_to(tmp_path / 'missing_directory', target_is_directory=True)
+    output = tmp_path / 'rejected'
+    assert aggregate(inputs, output, '--use-saved-selection') == 1
+    assert 'selection run manifest unreadable' in capsys.readouterr().err
+    assert not output.exists()

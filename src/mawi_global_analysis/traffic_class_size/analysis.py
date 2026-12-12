@@ -8,19 +8,21 @@ import hashlib
 from itertools import chain
 import json
 from pathlib import Path
+import re
 
 import numpy as np
 from yaml import YAMLError
 
 from mawi_global_analysis import service_port
 from mawi_global_analysis.flow_size_ks.analysis import (
-    FREQUENCY_COLUMNS, OVERALL, STATS_COLUMNS, FlowBatch, Population, _file_state, _git_identity, _input_paths, analyze_run,
+    FREQUENCY_COLUMNS, OVERALL, STATS_COLUMNS, FlowBatch, Population, _file_state, _git_identity,
+    _input_paths, _selection_manifest_missing, analyze_run,
 )
 from mawi_global_analysis.flow_size_ks.metrics import ks_exact
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.port_composition.analysis import (
-    EXTRA_COLUMNS, PROTOCOL_NAMES, _check_against_ks_bundle, _write_csv, classify_batch_service_ports,
-    read_ks_bundle,
+    EXTRA_COLUMNS, PROTOCOL_NAMES, _check_against_ks_bundle, _check_ks_populations, _write_csv,
+    classify_batch_service_ports, read_ks_bundle,
 )
 from mawi_global_analysis.traffic_class import analysis as classes
 
@@ -53,7 +55,7 @@ def saved_class_rule(record):
     return rule
 
 
-def _check_provenance(reference, other):
+def _check_source_provenance(reference, other):
     for key in ('source_run_manifest_sha256', 'source_input_sha256', 'source_config_hash'):
         if not reference.get(key) or reference[key] != other.get(key):
             raise ValueError(f'input provenance mismatch: {key}')
@@ -66,10 +68,33 @@ def _check_provenance(reference, other):
         left, right = (s['source_file_state']['flows'] for s in (reference, other))
         if left != right:
             raise ValueError('legacy canonical flows size or mtime differs from saved KS provenance')
+
+
+def _check_provenance(reference, other):
+    _check_source_provenance(reference, other)
     left, right = (s.get('selection_run') or {} for s in (reference, other))
     for key in ('run_name', 'manifest_sha256', 'prefixes_sha256', 'flow_prefix_membership_sha256'):
         if left.get(key) != right.get(key):
             raise ValueError(f'input provenance mismatch: selection_run.{key}')
+
+
+def _saved_selection_history(ks_bundle, composition_provenance):
+    historical = ks_bundle['provenance']['selection_run']
+    composition = composition_provenance['selection_run']
+    prefixes = ks_bundle['selected_prefixes']
+    if historical.get('selected_prefixes') != prefixes or composition.get('selected_prefixes') != prefixes:
+        raise ValueError('historical selected Prefixes differ from the saved KS bundle')
+    checks = ('membership_content_hash_verified', 'membership_flow_counts_match', 'membership_flow_ids_match')
+    if any(historical.get(key) is not True for key in checks):
+        raise ValueError('saved selection requires successful historical membership verification')
+    for key in ('manifest_sha256', 'prefixes_sha256', 'flow_prefix_membership_sha256'):
+        digest = historical.get(key)
+        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
+            raise ValueError(f'saved selection is missing a valid historical {key}')
+    count = historical.get('native_membership_rows')
+    if type(count) is not int or count < 0 or composition.get('native_membership_rows') != count:
+        raise ValueError('historical native membership row count is missing or inconsistent')
+    return historical
 
 
 def read_rows(path, columns):
@@ -209,7 +234,8 @@ def code_identity():
             'git': _git_identity(package.parents[2])}
 
 
-def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chunksize=500_000, progress=None):
+def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chunksize=500_000, progress=None,
+               use_saved_selection=False):
     """Verify source identities and publish an immutable Phase 2 aggregate."""
     def build(work):
         ks_input = read_ks_bundle(ks_dir)
@@ -246,6 +272,9 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
         aggregator = _ClassAggregator(prefixes, rule, port_rule)
         dataset, run, selection, method = (ts[key] for key in fields[:4])
         root_path = Path(root).expanduser().resolve()
+        historical_selection = None
+        if use_saved_selection and selection and _selection_manifest_missing(root_path, dataset, selection):
+            historical_selection = _saved_selection_history(ks_input, cs['provenance'])
         legacy_flow_path = None
         legacy_flow_state = None
         old_provenance = ks_input['provenance']
@@ -257,9 +286,27 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
                 if legacy_flow_state != (saved_state['size'], saved_state['mtime_ns']):
                     raise ValueError('legacy canonical flows size or mtime differs from saved KS provenance')
         ks = analyze_run(root_path, dataset, run, chunksize=chunksize, selection_run=selection,
-                         extra_columns=EXTRA_COLUMNS, on_chunk=aggregator, progress=progress)
-        _check_against_ks_bundle(ks_input, ks)
-        _check_provenance(ks_input['provenance'], ks.provenance)
+                         extra_columns=EXTRA_COLUMNS, on_chunk=aggregator, progress=progress,
+                         saved_selection_prefixes=tuple(prefixes[1:]) if historical_selection is not None else None)
+        if historical_selection is None:
+            _check_against_ks_bundle(ks_input, ks)
+            _check_provenance(old_provenance, ks.provenance)
+        else:
+            _check_source_provenance(old_provenance, ks.provenance)
+            _check_ks_populations(ks_input, ks)
+            native_rows = sum(item.population.flow_count for item in ks.prefixes)
+            if native_rows != historical_selection['native_membership_rows']:
+                raise ValueError(f'recomputed native membership row count ({native_rows}) differs from saved KS')
+            ks.provenance['selection_run'] = historical_selection
+            ks.provenance['selection_reuse'] = {
+                'prefix_source': 'saved_flow_size_ks_bundle',
+                'original_manifest_missing': True,
+                'native_membership_rows_recomputed': native_rows,
+                'native_membership_rows_match_saved_ks': True,
+                'per_prefix_flow_counts_match_saved_ks': True,
+                'original_membership_content_hash_verified': False,
+                'original_membership_flow_ids_compared': False,
+            }
         ids = dataset, run, selection, method
         tables = aggregator.tables
         _validate_populations(ids, tables, ks, expected, tc['classes'])
