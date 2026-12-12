@@ -1,0 +1,272 @@
+"""Phase 2 verification using canonical synthetic flows and independent fractions."""
+from __future__ import annotations
+
+import csv
+from fractions import Fraction
+import json
+import os
+
+import pytest
+
+from mawi_global_analysis.flow_size_ks import analysis as ks_analysis
+from mawi_global_analysis.hashing import sha256_file
+from mawi_global_analysis.port_composition import analysis as pc
+from mawi_global_analysis.traffic_class import analysis as tc
+from mawi_global_analysis.traffic_class_size.cli import main
+from mawi_global_analysis.traffic_class_size.metrics import compare
+
+from test_port_composition import A, B, FLOWS, ROOT, _save_run
+
+
+@pytest.mark.parametrize(('overall', 'prefix', 'change'), [
+    (({1: 6}, {9: 6}), ({1: 5}, {9: 1}), 1),
+    (({1: 3, 4: 3}, {9: 6}), ({4: 2}, {9: 2}), 0),
+    (({1: 33, 4: 11}, {1: 1, 9: 29}), ({4: 5}, {9: 1}), -1),
+    (({1: 12, 4: 12}, {1: 4, 9: 4}), ({1: 1}, {1: 2, 9: 3}), 1),
+    (({1: 10**20, 11: 1}, {1: 1, 7: 10**20 + 39}), ({11: 1}, {7: 2}), 1),
+    (({1: 2}, {9: 2}), ({}, {9: 1}), 1),
+])
+def test_mixture_against_direct_rational_cdfs(overall, prefix, change):
+    overall = dict(zip('ab', overall))
+    prefix = dict(zip('ab', prefix))
+    result = compare(overall, prefix)
+
+    def cdf(tables, weights, x):
+        return sum(Fraction(w, sum(weights.values())) * Fraction(
+            sum(n for size, n in tables[name].items() if size <= x), sum(tables[name].values()))
+                   for name, w in weights.items() if w)
+
+    o = {name: sum(table.values()) for name, table in overall.items()}
+    p = {name: sum(table.values()) for name, table in prefix.items()}
+    supports = [set().union(*(table for name, table in tables.items() if weights[name]))
+                for tables, weights in ((overall, o), (prefix, p), (overall, p))]
+    for (a, b), ks in zip(((0, 1), (2, 1), (0, 2)), result):
+        differences = []
+        for x in sorted(supports[a] | supports[b]):
+            cdfs = [cdf(overall, o, x), cdf(prefix, p, x), cdf(overall, p, x)]
+            differences.append((abs(cdfs[a] - cdfs[b]), -x))
+        distance, neg_x = max(differences)
+        assert (ks.distance, ks.x_star) == (distance, -neg_x)
+    original, adjusted, _ = result
+    assert (original.distance > adjusted.distance) - (original.distance < adjusted.distance) == change
+
+
+def test_missing_overall_class_stops():
+    with pytest.raises(ValueError, match='Overall'):
+        compare({'a': {2: 1}, 'b': {}}, {'a': {}, 'b': {2: 1}})
+
+
+def rows(path):
+    with path.open(newline='') as stream:
+        return list(csv.DictReader(stream))
+
+
+def update_summary(bundle, update):
+    path = bundle / 'summary.json'
+    summary = json.loads(path.read_text())
+    update(summary)
+    path.write_text(json.dumps(summary))
+
+
+def build_inputs(tmp_path, dataset, method='volume', cls_text=None, *, with_content_hash=True):
+    # All named classes plus port zero, undetermined, and a custom saved same-tier rule.
+    extra = [(6, 25), (6, 22), (17, 443), (17, 3478), (6, 445), (6, 3306), (17, 0), (6, 2222)]
+    flow_specs = [*FLOWS, *((('192.0.2.200', port, '8.8.4.4', 55000, proto, size, None))
+                           for size, (proto, port) in enumerate(extra, start=1)),
+                  ('192.0.2.201', 0, '8.8.4.4', 80, 17, 9, None)]
+    root, manifest, tables = _save_run(tmp_path / 'source', dataset, flow_specs, (A, B, '198.18.100.0/24'))
+    data = json.loads(manifest.read_text())
+    for key, (path, _) in tables.items():
+        if with_content_hash or key != 'flows':
+            data['artifacts'][key]['sha256'] = sha256_file(path)
+    manifest.write_text(json.dumps(data))
+    ks = ks_analysis.export_results(ks_analysis.analyze_run(root, dataset, 'baseline'), tmp_path / 'ks')
+    service = tmp_path / 'saved-service.yaml'
+    service.write_text((ROOT / 'configs/port-composition.yaml').read_text().replace(
+        'preferred_ports: [51820, 1194, 4500]', 'preferred_ports: [51820, 1194, 4500, 50003]'))
+    composition, _ = pc.run_bundle(root, dataset, None, tmp_path / 'pc', selection_method=method,
+                                    ks_bundle=ks, rule_path=service)
+    classes = tmp_path / 'saved-class.yaml'
+    classes.write_text(cls_text or (ROOT / 'configs/traffic-classes.yaml').read_text().replace(
+        'wellknown_max: 1023', 'wellknown_max: 2500'))
+    traffic_class = tc.export(tc.classify(composition, ks, classes), tmp_path / 'tc')
+    service.unlink()
+    classes.unlink()
+    return root, ks, composition, traffic_class
+
+
+def aggregate(inputs, out, *options):
+    root, ks, pc_bundle, tc_bundle = inputs
+    return main(['aggregate', '--root', str(root), '--ks-bundle', str(ks), '--composition',
+                 str(pc_bundle), '--traffic-class', str(tc_bundle), '--output', str(out), *options])
+
+
+@pytest.mark.parametrize('dataset', ['202604081400', 'caida-20240718-1900-1m'])
+def test_canonical_aggregation_and_chunk_independence(tmp_path, dataset):
+    inputs = build_inputs(tmp_path, dataset)
+    output, other = tmp_path / 'phase2', tmp_path / 'other'
+    assert aggregate(inputs, output, '--chunksize', '2') == 0
+    assert aggregate(inputs, other, '--chunksize', '100') == 0
+    for name in ['class_frequencies.csv', 'class_size_stats.csv', 'composition_adjusted_ks.csv']:
+        assert (output / name).read_bytes() == (other / name).read_bytes()
+    stats = {(r['prefix'], r['traffic_class']): r for r in rows(output / 'class_size_stats.csv')}
+    assert len(stats) == 4 * 13
+    assert all(int(stats['overall_ipv4', name]['flows']) > 0 for name in tc.load_rule()[0].order)
+    assert stats[A, 'quic']['flows'] == '1' and stats[A, 'quic']['median'] == '3.0'
+    assert stats[A, 'web']['flows'] == '3' and stats[A, 'web']['median'] == '5.0'
+    assert stats[A, 'web']['le3_packet_share'] == str(1 / 3)
+    assert stats[A, 'ntp']['single_packet_share'] == '1.0' and stats[A, 'ntp']['x_star'] == '1'
+    assert stats[A, 'dns']['median'] == '2.0' and stats[B, 'dns']['median'] == ''
+    assert stats[A, 'other_wellknown']['flows'] == '2' and stats[A, 'other_wellknown']['median'] == '7.5'
+    assert stats[B, 'other_registered']['flows'] == '3'
+    assert stats[A, 'other_registered']['flows'] == '1'  # edge f6 also belongs to B
+    assert stats[A, 'other_registered']['median'] == '4.0'
+    assert stats[B, 'undetermined']['flows'] == '2'
+    for expected in rows(inputs[3] / 'class_composition.csv'):
+        actual = stats[expected['prefix'], expected['traffic_class']]
+        assert tuple(actual[key] for key in ('flows', 'packets', 'bytes')) == tuple(
+            expected[key] for key in ('flows', 'packets', 'bytes'))
+    saved = {r['prefix']: r for r in rows(inputs[1] / 'prefix_stats.csv')}
+    for result in rows(output / 'composition_adjusted_ks.csv'):
+        assert result['d_original'] == saved[result['prefix']]['ks_distance']
+        assert result['x_original'] == saved[result['prefix']]['x_star']
+
+
+@pytest.mark.parametrize('mutate', ['ks_summary', 'port_summary', 'class_rule', 'service_rule',
+                                    'frequencies', 'class_totals', 'original_x', 'canonical'])
+def test_inconsistent_input_is_not_published(tmp_path, mutate):
+    root, ks, composition, traffic_class = inputs = build_inputs(tmp_path, 'fixture')
+
+    def change_file(bundle, name, edit):
+        path = bundle / name
+        path.write_text(edit(path.read_text()))
+        update_summary(bundle, lambda s: s['files'][name].update(sha256=sha256_file(path)))
+
+    if mutate == 'ks_summary':
+        update_summary(ks, lambda s: s.update(note='mismatch'))
+    elif mutate == 'port_summary':
+        update_summary(composition, lambda s: s.update(note='mismatch'))
+    elif mutate == 'class_rule':
+        update_summary(traffic_class, lambda s: s['class_rule'].update(text='changed'))
+    elif mutate == 'class_totals':
+        change_file(traffic_class, 'class_composition.csv', lambda text: text.replace(',3,18,1805,', ',3,18,1806,', 1))
+    elif mutate == 'canonical':
+        flow = next(root.glob('data/**/flows.csv'))
+        flow.write_text(flow.read_text().replace('55000', '55100', 1))
+    else:
+        if mutate == 'service_rule':
+            update_summary(composition, lambda s: s['service_port_rule'].update(sha256='0' * 64))
+        else:
+            if mutate == 'frequencies':
+                change_file(ks, 'frequencies.csv', lambda text: text.replace('overall_ipv4,1,', 'overall_ipv4,99,', 1))
+            else:
+                def original_x(text):
+                    lines = text.splitlines()
+                    fields = lines[1].split(',')
+                    fields[8] = '999'
+                    lines[1] = ','.join(fields)
+                    return '\n'.join(lines) + '\n'
+                change_file(ks, 'prefix_stats.csv', original_x)
+            update_summary(composition, lambda s: s['ks_consistency']['ks_bundle'].update(
+                summary_sha256=sha256_file(ks / 'summary.json')))
+            update_summary(traffic_class, lambda s: s['inputs']['flow_size_ks'].update(
+                summary_sha256=sha256_file(ks / 'summary.json')))
+        update_summary(traffic_class, lambda s: s['inputs']['port_composition'].update(
+            summary_sha256=sha256_file(composition / 'summary.json')))
+    out = tmp_path / 'failed'
+    assert aggregate(inputs, out) == 1
+    assert not out.exists()
+
+
+def test_render_uses_only_phase2_bundles(tmp_path):
+    inputs = build_inputs(tmp_path, 'fixture')
+    output = tmp_path / 'phase2'
+    assert aggregate(inputs, output) == 0
+    inputs[0].rename(tmp_path / 'offline')
+    rendered = tmp_path / 'report'
+    args = ['render', '--input', str(output), '--prefix', A, '--traffic-class', 'web',
+            '--output', str(rendered)]
+    assert main(args) == 0
+    for name in ('class_cdf.svg', 'adjusted_cdf.svg', 'ks_change.svg', 'index.html'):
+        assert (rendered / name).stat().st_size > 0
+    metrics = {r['metric']: r for r in rows(rendered / 'selection_method_stats.csv')}
+    assert metrics['flows']['prefix_count'] == '3' and metrics['flows']['valid_count'] == '3'
+    assert metrics['d_original']['valid_count'] == '2'
+    assert tuple(metrics['flows'][k] for k in ('minimum', 'q1', 'median', 'q3', 'maximum')) == (
+        '0', '3', '6', '10.5', '15')
+    changes = rows(rendered / 'selection_method_changes.csv')[0]
+    assert changes['undefined'] == '1'
+    assert sum(int(changes[k]) for k in ('smaller', 'equal', 'larger')) == 2
+    assert main(args) == 1
+
+
+def test_compare_methods_rejects_different_overall_even_with_verified_output_hash(tmp_path):
+    from test_port_composition import SEL, _selection_run
+
+    inputs = build_inputs(tmp_path, 'fixture')
+    root = inputs[0]
+    _selection_run(root)
+    ks = ks_analysis.export_results(ks_analysis.analyze_run(
+        root, 'fixture', 'baseline', selection_run='random-fixture'), tmp_path / 'ks-random')
+    port_rule = _saved_yaml(tmp_path, inputs[2], 'service_port_rule')
+    class_rule = _saved_yaml(tmp_path, inputs[3], 'class_rule')
+    volume = tmp_path / 'volume'
+    assert aggregate(inputs, volume) == 0
+    for method, selection_ks in (('random24', ks), ('flow_count', inputs[1])):
+        composition, _ = pc.run_bundle(root, 'fixture', None, tmp_path / f'pc-{method}',
+                                        selection_method=method, ks_bundle=selection_ks, rule_path=port_rule)
+        traffic_class = tc.export(tc.classify(composition, selection_ks, class_rule), tmp_path / f'tc-{method}')
+        assert aggregate((root, selection_ks, composition, traffic_class), tmp_path / method) == 0
+    random = tmp_path / 'random24'
+    out = tmp_path / 'comparison'
+    args = ['render', '--input', str(volume), '--input', str(tmp_path / 'flow_count'), '--input', str(random),
+            '--method', 'random24', '--prefix', SEL, '--output', str(out)]
+    assert main(args) == 0
+    assert {r['selection_method'] for r in rows(out / 'selection_method_stats.csv')} == {
+        'volume', 'flow_count', 'random24'}
+    scatter = (out / 'ks_change.svg').read_text()
+    # Each coincident coordinate carries a mark for each of the two methods.
+    assert scatter.count(f'flow_count / {A} / n=15') == 2
+    assert scatter.count(f'volume / {A} / n=15') == 2
+    freq = random / 'class_frequencies.csv'
+    lines = freq.read_text().splitlines()
+    fields = lines[1].split(',')
+    fields[-1] = str(int(fields[-1]) + 1)
+    lines[1] = ','.join(fields)
+    freq.write_text('\n'.join(lines) + '\n')
+    update_summary(random, lambda s: s['files'][freq.name].update(sha256=sha256_file(freq)))
+    args[-1] = str(tmp_path / 'mismatch')
+    assert main(args) == 1
+    assert not (tmp_path / 'mismatch').exists()
+
+
+def _saved_yaml(tmp_path, bundle, key):
+    path = tmp_path / f'{key}.yaml'
+    path.write_text(json.loads((bundle / 'summary.json').read_text())[key]['text'])
+    return path
+
+
+def test_unhashed_canonical_uses_legacy_file_state_and_records_observed_hash(tmp_path):
+    inputs = build_inputs(tmp_path, 'fixture', with_content_hash=False)
+    out = tmp_path / 'legacy'
+    assert aggregate(inputs, out) == 0
+    canonical = next(inputs[0].glob('data/**/flows.csv'))
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['canonical_flows_sha256'] == sha256_file(canonical)
+    assert not summary['provenance']['source_artifacts']['flows']['content_hash_verified']
+
+    stat = canonical.stat()
+    os.utime(canonical, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    changed = tmp_path / 'changed'
+    assert aggregate(inputs, changed) == 1
+    assert not changed.exists()
+
+
+def test_pre_phase1_class_table_is_rejected(tmp_path, capsys):
+    from test_traffic_class import LEGACY_RULE
+
+    inputs = build_inputs(tmp_path, 'fixture', cls_text=LEGACY_RULE)
+    out = tmp_path / 'phase2'
+    assert aggregate(inputs, out) == 1
+    assert '13 classes' in capsys.readouterr().err
+    assert not out.exists()

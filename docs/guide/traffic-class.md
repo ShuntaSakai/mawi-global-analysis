@@ -34,7 +34,8 @@
 ポートの参考資料は [IANA登録簿](https://www.iana.org/assignments/service-names-port-numbers/service-names-port-numbers.xhtml) と [TURNのRFC 8656](https://www.rfc-editor.org/rfc/rfc8656.html#section-5)。
 
 サービス分類と観測された通信行動は独立した分析軸として扱う。Phase 1ではサービス候補の対応表を拡張する。
-通信行動の追加集計・分類は今後のPhase 2で扱う。既存の `many_ports_syn` は従来どおりPrefix単位の目印として表示する。
+Phase 2 では[クラス別フローサイズ分布と構成比調整](#phase-2-のフローサイズ分布)を扱う。
+`many_ports_syn` は Prefix 単位の目印として表示する。
 
 ## 実行
 
@@ -207,3 +208,61 @@ CAIDAでは `R` と各bundleのパスを実際のCAIDA出力に置き換え、�
   IANAの情報は通信クラスの構成比に影響しない。
 - `undetermined` はサービスポート空欄のTCP・UDP別件数。両端のポートは `composition.csv` に
   保存されていないため復元できない。観測されたポート0は他の明示された番号と同様に扱う。
+
+## Phase 2 のフローサイズ分布
+
+`mawi_global_analysis.traffic_class_size aggregate` は選定方法ごとに KS、ポート構成 v2、
+Phase 1 の13クラスの bundle と、KS が参照する保存済み run・canonical flow CSV を使う。
+集計ルールは2種類とも入力 bundle に保存された全文と SHA-256 を使う。範囲は canonical 双方向
+IPv4 TCP/UDP の全フロー。サイズは `packet_count`。各 native Prefix は `src_ip OR dst_ip` で
+数え、同じ Prefix 内の両端は1件、別々の Prefix に属するフローはそれぞれ1件となる。
+
+```bash
+R=results/202604081400
+(
+  for selection in agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0-v4 random24-n30-s20260408; do
+    uv run python -m mawi_global_analysis.traffic_class_size aggregate \
+      --root "$PWD" \
+      --ks-bundle "$R/flow-size-ks-$selection" \
+      --composition "$R/port-composition-$selection" \
+      --traffic-class "$R/traffic-class-$selection-classes-v2" \
+      --output "$R/traffic-class-size-$selection" || exit
+  done
+)
+
+uv run python -m mawi_global_analysis.traffic_class_size render \
+  --input "$R/traffic-class-size-agurim-ipv4-tcp-udp-v4" \
+  --input "$R/traffic-class-size-canonical-2stage-flow-t1-h0-v4" \
+  --input "$R/traffic-class-size-random24-n30-s20260408" \
+  --traffic-class web \
+  --output "$R/traffic-class-size-report"
+```
+
+CAIDA でも同じ CLI を使う。`R` を対象データセットの `results` ディレクトリに変更し、
+`--ks-bundle`・`--composition`・`--traffic-class` にそのデータセットの対応する保存先を渡す。
+dataset、canonical run と選定 run は保存済みの bundle から取得する。絶対パスを含む manifest は、
+記録先に保存済み入力がある研究室 PC で実行する。
+
+| 集計出力 | 内容 |
+| --- | --- |
+| `class_frequencies.csv` | Overall または Prefix × 通信クラス × パケット数の正確な整数度数。空クラスに度数行は出ない |
+| `class_size_stats.csv` | クラスごとのフロー・パケット・バイト数とフロー数構成比、平均、標本中央値、1パケットと3パケット以下の件数・クラス内割合、同一クラスの Overall との記述的 KS 距離と最大差位置。空クラスの平均・中央値・クラス内割合・KS は空欄 |
+| `composition_adjusted_ks.csv` | Prefix の総数、元の Overall・調整後の Overall・観測 Prefix の対ごとの KS 距離と最大差位置、`delta_d = d_original - d_adjusted`。`exact_*` は距離の正確な有理数 |
+| `summary.json` | 入力・ルール・集計の定義と来歴、検証結果、コードの識別情報、出力の行数とハッシュ |
+
+集計は `--chunksize` で指定した件数（既定は 500,000）ずつ、フロー CSV を選定方法ごとに1回解析する。
+ハッシュ照合用の読み取りは別に行う。旧 manifest に canonical CSV の SHA-256 がない場合は、保存済み KS の
+ファイルサイズ・更新時刻と照合し、Phase 2 が観測したハッシュを記録する。旧入力をコピーする場合は更新時刻も保存する。サイズごとの度数を KS と、クラス別のフロー・パケット・バイト数を
+Phase 1 と完全一致させてから bundle を公開する。
+
+調整後の Overall は、Overall のクラス内 CDF に観測 Prefix のフロー数構成比を掛けた和。
+整数に換算した重みにより、各比較対の全 support 上で記述的 KS 距離を正確に評価する。
+最大差位置は同値なら最小の `packet_count` を使う。KS が 0 のときも同じ規則を適用する。
+`delta_d` は正なら縮小、負なら拡大を表す。距離は加法的でないため、差分を原因別の寄与率として扱えない。
+
+`render` は入力 bundle の Overall クラス別度数が方法間で完全一致することを検証する。
+`index.html` と3つの SVG、選定方法別の記述統計と KS 増減の件数を CSV で出す。
+`--method` と `--prefix` で CDF の対象を、`--traffic-class` でクラスを指定できる。
+Prefix を省略した場合は対象方法の先頭の非空 Prefix、クラスを省略した場合はその Prefix の最多クラスを使う。
+選定方法別の統計では各 Prefix を等しく扱い、Overall と未定義値を除く。四分位数は線形補間、距離の
+増減・同値の件数は厳密な有理数比較による。少数フローの Prefix も表に含み、比較には Prefix 長や標本数などの違いが含まれる。

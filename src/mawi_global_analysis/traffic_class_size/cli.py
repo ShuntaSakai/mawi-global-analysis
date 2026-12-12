@@ -1,0 +1,41 @@
+"""Aggregate canonical flow sizes and render a report from saved Phase 2 bundles."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import sys
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog='python -m mawi_global_analysis.traffic_class_size',
+                                     description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    aggregate = commands.add_parser('aggregate', help='aggregate one selection method')
+    aggregate.add_argument('--root', type=Path, default=Path('.'), help='repository containing saved runs')
+    aggregate.add_argument('--ks-bundle', type=Path, required=True)
+    aggregate.add_argument('--composition', type=Path, required=True, help='port-composition-v2 bundle')
+    aggregate.add_argument('--traffic-class', type=Path, required=True, help='traffic-class-v1 bundle')
+    aggregate.add_argument('--chunksize', type=int, default=500_000)
+    render = commands.add_parser('render', help='compare saved Phase 2 bundles from a common source run')
+    render.add_argument('--input', type=Path, action='append', required=True, help='repeat per selection method')
+    render.add_argument('--method', help='selection_method for the two CDFs (default: first input containing Prefix)')
+    render.add_argument('--prefix', help='native Prefix for the two CDFs (default: first nonempty Prefix)')
+    render.add_argument('--traffic-class', help='class for the class CDF (default: most frequent in the Prefix)')
+    for command in (aggregate, render):
+        command.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
+    args = parser.parse_args(argv)
+    try:
+        if args.command == 'aggregate':
+            from .analysis import run_bundle
+            path = run_bundle(args.root, args.ks_bundle, args.composition, args.traffic_class,
+                              args.output, chunksize=args.chunksize,
+                              progress=lambda name, count: print(f'{name}: {count:,}', file=sys.stderr))
+        else:
+            from .report import render_report
+            path = render_report(args.input, args.output, method=args.method, prefix=args.prefix,
+                                 traffic_class=args.traffic_class)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+        print(f'error: {error}', file=sys.stderr)
+        return 1
+    print(f'wrote {path}')
+    return 0

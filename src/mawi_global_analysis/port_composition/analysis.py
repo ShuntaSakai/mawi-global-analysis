@@ -110,6 +110,44 @@ class CompositionResult:
     audit: dict[str, int]
 
 
+@dataclass(frozen=True)
+class BatchServicePorts:
+    protocol: np.ndarray
+    src_port: np.ndarray
+    dst_port: np.ndarray
+    has_syn: np.ndarray
+    receiver_side: np.ndarray
+    service: np.ndarray
+    side: np.ndarray
+    basis: np.ndarray
+
+
+def classify_batch_service_ports(batch: FlowBatch, rule: ServicePortRule) -> BatchServicePorts:
+    """Validate endpoint facts and select one service port per KS flow."""
+    frame = batch.frame
+    protocol = frame.protocol.astype(np.int64).to_numpy()  # validated 6/17 by analyze_run
+    sport = _integers(frame.src_port, 'flows.src_port').to_numpy(np.int64)
+    dport = _integers(frame.dst_port, 'flows.dst_port').to_numpy(np.int64)
+    if (sport > MAX_PORT).any() or (dport > MAX_PORT).any():
+        raise ValueError(f'flows: port must be in 0..{MAX_PORT}')
+
+    has_syn = frame.initial_syn_receiver_ip.ne('').to_numpy()
+    recv_side = np.full(len(frame), SIDE_NONE, dtype=np.int8)
+    if has_syn.any():
+        if (protocol[has_syn] != 6).any():
+            raise ValueError('flows: initial_syn_receiver_* is set on a non-TCP flow')
+        ip = frame.initial_syn_receiver_ip[has_syn]
+        port = _integers(frame.initial_syn_receiver_port[has_syn],
+                         'flows.initial_syn_receiver_port').to_numpy(np.int64)
+        at_src = ip.eq(frame.src_ip[has_syn]).to_numpy() & (port == sport[has_syn])
+        at_dst = ip.eq(frame.dst_ip[has_syn]).to_numpy() & (port == dport[has_syn])
+        if not (at_src | at_dst).all():
+            raise ValueError('flows: initial SYN receiver is not an endpoint of its flow')
+        recv_side[has_syn] = np.where(at_src, SIDE_A, SIDE_B)
+    service, side, basis = classify(sport, dport, rule, recv_side)
+    return BatchServicePorts(protocol, sport, dport, has_syn, recv_side, service, side, basis)
+
+
 class _Aggregator:
     def __init__(self, prefixes: list[str], rule: ServicePortRule, detail: Any | None):
         self.rule = rule
@@ -120,27 +158,11 @@ class _Aggregator:
 
     def __call__(self, batch: FlowBatch) -> None:
         frame = batch.frame
-        protocol = frame.protocol.astype(np.int64).to_numpy()  # validated 6/17 by analyze_run
-        sport = _integers(frame.src_port, 'flows.src_port').to_numpy(np.int64)
-        dport = _integers(frame.dst_port, 'flows.dst_port').to_numpy(np.int64)
-        if (sport > MAX_PORT).any() or (dport > MAX_PORT).any():
-            raise ValueError(f'flows: port must be in 0..{MAX_PORT}')
-
-        has_syn = frame.initial_syn_receiver_ip.ne('').to_numpy()
-        recv_side = np.full(len(frame), SIDE_NONE, dtype=np.int8)
-        if has_syn.any():
-            if (protocol[has_syn] != 6).any():
-                raise ValueError('flows: initial_syn_receiver_* is set on a non-TCP flow')
-            ip = frame.initial_syn_receiver_ip[has_syn]
-            port = _integers(frame.initial_syn_receiver_port[has_syn],
-                             'flows.initial_syn_receiver_port').to_numpy(np.int64)
-            at_src = ip.eq(frame.src_ip[has_syn]).to_numpy() & (port == sport[has_syn])
-            at_dst = ip.eq(frame.dst_ip[has_syn]).to_numpy() & (port == dport[has_syn])
-            if not (at_src | at_dst).all():
-                raise ValueError('flows: initial SYN receiver is not an endpoint of its flow')
-            recv_side[has_syn] = np.where(at_src, SIDE_A, SIDE_B)
+        ports = classify_batch_service_ports(batch, self.rule)
+        protocol, sport, dport = ports.protocol, ports.src_port, ports.dst_port
+        has_syn, recv_side = ports.has_syn, ports.receiver_side
+        service, side, basis = ports.service, ports.side, ports.basis
         self.audit['tcp_syn_observed_flows'] += int(has_syn.sum())
-        service, side, basis = classify(sport, dport, self.rule, recv_side)
         service_receiver = has_syn & ((side == SIDE_EQUAL) | (side == recv_side))
 
         packets, byte_counts = batch.packets, batch.byte_counts
