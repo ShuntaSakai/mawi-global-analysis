@@ -80,11 +80,15 @@ def test_run_aguri_stage_caches_normalized_candidates_and_provenance(tmp_path) -
         run_aguri_stage(ctx, cfg, root=tmp_path)
 
 
-def test_run_aguri_stage_decompresses_gzip_input_before_invocation(tmp_path) -> None:
+def test_run_aguri_stage_streams_gzip_input_on_stdin(tmp_path) -> None:
+    """A gzip capture reaches Aguri3 decompressed on stdin, never as a /tmp copy."""
     compressed_pcap = tmp_path / "tcp_patterns.pcap.gz"
     with PCAP_PATH.open("rb") as source, gzip.open(compressed_pcap, "wb") as output:
         output.write(source.read())
-    aguri3 = _write_executable(tmp_path / "aguri3", "#!/bin/sh\ncp \"$4\" \"$6\"\n")
+    aguri3 = _write_executable(
+        tmp_path / "aguri3",
+        "#!/bin/sh\nif [ \"$4\" = - ]; then cat > \"$6\"; else cp \"$4\" \"$6\"; fi\n",
+    )
     agurim = _write_executable(
         tmp_path / "agurim",
         "#!/bin/sh\nprintf '%s\\n' > \"$2\"\n",
@@ -108,6 +112,35 @@ def test_run_aguri_stage_decompresses_gzip_input_before_invocation(tmp_path) -> 
     candidates_path = run_aguri_stage(ctx, cfg, root=tmp_path)
 
     assert (candidates_path.parent / "raw.agr").read_bytes() == PCAP_PATH.read_bytes()
+    manifest = json.loads((candidates_path.parent / "aguri_manifest.json").read_text())
+    assert manifest["commands"][0]["argv"][-4:-2] == ["-r", "-"]
+    # The cached result validates and is reused like a file-input cache.
+    assert run_aguri_stage(ctx, cfg, root=tmp_path) == candidates_path
+
+
+def test_run_aguri_stage_fails_when_streamed_aguri3_fails(tmp_path) -> None:
+    compressed_pcap = tmp_path / "tcp_patterns.pcap.gz"
+    with PCAP_PATH.open("rb") as source, gzip.open(compressed_pcap, "wb") as output:
+        output.write(source.read())
+    aguri3 = _write_executable(tmp_path / "aguri3", "#!/bin/sh\necho broken >&2\nexit 3\n")
+    agurim = _write_executable(tmp_path / "agurim", "#!/bin/sh\nprintf '%s\\n' > \"$2\"\n")
+    cfg = load_config(Path("configs/baseline.yaml")).model_copy(
+        update={
+            "aguri": AguriConfig(
+                aguri3_executable=str(aguri3),
+                agurim_executable=str(agurim),
+                options=BPF,
+            )
+        }
+    )
+    ctx = InputContext(
+        "gzip-fixture",
+        compressed_pcap,
+        sha256_file(compressed_pcap),
+        compressed_pcap.stat().st_size,
+    )
+    with pytest.raises(RuntimeError, match="exit code 3"):
+        run_aguri_stage(ctx, cfg, root=tmp_path)
 
 
 def test_path_fallback_manifest_records_executable_versions(tmp_path, monkeypatch) -> None:

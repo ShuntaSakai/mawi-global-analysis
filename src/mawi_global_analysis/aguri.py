@@ -279,7 +279,6 @@ def run_aguri_stage(
     raw_path = stage_dir / "raw.agr"
     rendered_path = stage_dir / "raw.agurim.txt"
     commands: list[dict[str, Any]] = []
-    temporary_capture: Path | None = None
     manifest_base = _manifest_base(
         ctx,
         fingerprint,
@@ -288,16 +287,19 @@ def run_aguri_stage(
         cfg.aguri.options,
     )
     try:
-        capture_path, temporary_capture = _aguri_input_path(ctx.path)
+        compressed = ctx.path.suffix == ".gz"
         aguri3_command = [
             str(binaries.aguri3),
             *cfg.aguri.options,
             "-r",
-            str(capture_path),
+            "-" if compressed else str(ctx.path),
             "-w",
             str(raw_path),
         ]
-        _run_command(aguri3_command, commands)
+        if compressed:
+            _run_command_on_gzip_stdin(aguri3_command, ctx.path, commands)
+        else:
+            _run_command(aguri3_command, commands)
         agurim_command = [str(binaries.agurim), "-w", str(rendered_path), str(raw_path)]
         _run_command(agurim_command, commands)
         rows = parse_aguri_output(rendered_path.read_text(encoding="utf-8"))
@@ -308,9 +310,6 @@ def run_aguri_stage(
             {**manifest_base, "commands": commands, "status": "failed"},
         )
         raise
-    finally:
-        if temporary_capture is not None and temporary_capture.exists():
-            temporary_capture.unlink()
 
     _write_manifest(
         manifest_path,
@@ -427,14 +426,57 @@ def _aguri_fingerprint(
     })
 
 
-def _aguri_input_path(path: Path) -> tuple[Path, Path | None]:
-    if path.suffix != ".gz":
-        return path, None
-    with gzip.open(path, "rb") as compressed, tempfile.NamedTemporaryFile(
-        suffix=".pcap", delete=False
-    ) as temporary:
-        shutil.copyfileobj(compressed, temporary)
-        return Path(temporary.name), Path(temporary.name)
+def _run_command_on_gzip_stdin(
+    command: list[str], capture: Path, commands: list[dict[str, Any]]
+) -> None:
+    """Run Aguri3 with the decompressed gzip ``capture`` streamed to its stdin.
+
+    Aguri3 reads ``-r -`` through ``pcap_open_offline`` sequentially, so it sees
+    the same bytes as a decompressed file, without the decompressed copy (a
+    15-minute CAIDA trace is hundreds of GiB, more than ``/tmp`` or the disk
+    can hold).  stdout and stderr go to temporary files so that a full pipe
+    can never block the feeder.  The command is recorded like ``_run_command``.
+    """
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr
+        )
+        assert process.stdin is not None
+        closed_early = False
+        try:
+            with gzip.open(capture, "rb") as source:
+                while block := source.read(1 << 20):
+                    process.stdin.write(block)
+        except BrokenPipeError:
+            closed_early = True
+        except BaseException:
+            process.kill()
+            raise
+        finally:
+            try:
+                process.stdin.close()
+            except BrokenPipeError:
+                closed_early = True
+            returncode = process.wait()
+        stdout.seek(0)
+        stderr.seek(0)
+        record = {
+            "argv": command,
+            "returncode": returncode,
+            "stdout": stdout.read().decode("utf-8", errors="replace"),
+            "stderr": stderr.read().decode("utf-8", errors="replace"),
+        }
+    commands.append(record)
+    if returncode != 0:
+        raise RuntimeError(
+            f"Aguri command failed with exit code {returncode}: "
+            f"{' '.join(command)}\n{record['stderr']}"
+        )
+    if closed_early:
+        raise RuntimeError(
+            f"Aguri3 stopped reading its input before the end of {capture}: "
+            f"{' '.join(command)}"
+        )
 
 
 def _run_command(command: list[str], commands: list[dict[str, Any]]) -> None:
