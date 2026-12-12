@@ -61,6 +61,39 @@ def test_adapter_one_record_per_bidirectional_flow_preserves_packet_weights(cano
     assert [struct.unpack('!16s16sHHBBHIIII',probe.read_bytes()[i:i+56])[-4] for i in range(0,len(data),56)] == [1]*6
 
 
+def test_flow_weight_conversion_saturates_oversized_byte_counts(canonical,tmp_path):
+    """A >4 GiB flow is kept exact elsewhere; only the uint32 byte field saturates."""
+    from mawi_global_analysis.agurim_prime.binary import verify_canonical_binary
+    _, flows = canonical
+    rows = pd.read_csv(flows).astype(object)
+    ipv4 = rows.index[rows.ip_version.eq(4)].tolist()
+    big = 17_367_162_182
+    rows.loc[ipv4[1],'byte_count'] = big
+    rows.loc[ipv4[1],'frame_byte_count'] = big
+    altered = tmp_path/'big.csv'; rows.to_csv(altered,index=False)
+
+    with pytest.raises(ValueError, match='byte_count'):
+        prime().convert_flows(altered,tmp_path/'exact.bin')
+    audit = prime().convert_flows(altered,tmp_path/'flow.bin',saturate_byte_count=True)
+    data = (tmp_path/'flow.bin').read_bytes()
+    records = [struct.unpack('!16s16sHHBBHIIII',data[i:i+56]) for i in range(0,len(data),56)]
+    expected = [min(int(rows.loc[i,'byte_count']),2**32-1) for i in ipv4]
+    assert [r[-3] for r in records] == expected and expected[1] == 2**32-1
+    assert audit['saturated_byte_flows'] == 1
+    assert audit['saturated_frame_bytes_excess'] == big-(2**32-1)
+    assert audit['included_frame_bytes'] == sum(expected)
+
+    verified = verify_canonical_binary(altered,tmp_path/'flow.bin',saturate_byte_count=True)
+    assert all(audit[key] == value for key, value in verified['audit'].items())
+    with pytest.raises(ValueError, match='byte_count'):
+        verify_canonical_binary(altered,tmp_path/'flow.bin')
+    # Without oversized rows the flow conversion is byte-identical to the exact one.
+    prime().convert_flows(flows,tmp_path/'plain-exact.bin')
+    plain = prime().convert_flows(flows,tmp_path/'plain-flow.bin',saturate_byte_count=True)
+    assert (tmp_path/'plain-flow.bin').read_bytes() == (tmp_path/'plain-exact.bin').read_bytes()
+    assert plain['saturated_byte_flows'] == 0
+
+
 @pytest.mark.parametrize('kind',['id','tuple','overflow','packet','ip','protocol','time'])
 def test_adapter_rejects_ambiguous_or_unrepresentable_rows(canonical,tmp_path,kind):
     _, flows = canonical

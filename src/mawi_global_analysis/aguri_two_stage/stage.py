@@ -94,7 +94,9 @@ def cache_verify(path,identity,fingerprint):
     if set(m.get('artifacts',{}))!=set(FILES):raise ValueError('two-stage cache missing artifacts')
     for key,name in FILES.items():
         if m['artifacts'][key].get('name')!=name or sha256_file(path/name)!=m['artifacts'][key].get('sha256'):raise ValueError('cache checksum mismatch: '+key)
-    binary=verify_canonical_binary(Path(identity['input']['path']),path/'canonical.bin')
+    # Flow weight is one per record, so only flow runs saturate oversized byte fields.
+    binary=verify_canonical_binary(Path(identity['input']['path']),path/'canonical.bin',
+                                   saturate_byte_count=identity['basis']=='flow')
     audit=m['audits']['input']
     for k,v in binary['audit'].items():
         if audit.get(k)!=v:raise ValueError('canonical binary audit mismatch: '+k)
@@ -131,7 +133,7 @@ def _cache(root,dataset,source,cfg,build,mode,s):
     if path.exists():return path,cache_verify(path,identity,fp),'reused'
     parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.two-stage-',dir=parent) as temp:
-        work=Path(temp);audit=convert_flows(Path(source['path']),work/'canonical.bin')
+        work=Path(temp);audit=convert_flows(Path(source['path']),work/'canonical.bin',saturate_byte_count=mode=='flow')
         if audit['input_rows']!=source['row_count']:raise ValueError('canonical row count mismatch')
         commands=[]
         for i,(program,src,dst) in enumerate([('aguri3','canonical.bin','stage1.agw'),('agurim','stage1.agw','stage2.agw')],1):

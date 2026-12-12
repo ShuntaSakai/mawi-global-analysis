@@ -38,14 +38,22 @@ def _timestamp(value: str) -> tuple[Decimal, int]:
         raise ValueError(f'timestamp cannot be represented by aguri_flow: {value!r}') from exc
 
 
+BYTE_FIELD_MAX = 2**32 - 1
+
+
 def convert_flows(flows: Path, output: Path, *, unit_packets: bool = False,
-                  allow_segments: bool = False) -> dict:
+                  allow_segments: bool = False, saturate_byte_count: bool = False) -> dict:
     """Stream validated IPv4 TCP/UDP rows; never split or expand a flow.
 
     packet/byte fields are uint32 in upstream's 56-byte wire ABI. Overflow is an
     error, including in the probe. SQLite bounds ID/key validation RAM. With an
     explicit inactivity timeout, repeated keys are distinct canonical segments;
     otherwise duplicate (including reversed) keys are rejected.
+
+    ``saturate_byte_count`` is for flow-weighted runs only, whose weight is one
+    per record and never reads bytes: a byte count above the uint32 field is
+    written as ``BYTE_FIELD_MAX`` and the audit records how many flows were
+    saturated and the bytes cut off, so reported byte totals stay explainable.
     """
     flows, output = Path(flows), Path(output)
     if output.exists():
@@ -54,6 +62,9 @@ def convert_flows(flows: Path, output: Path, *, unit_packets: bool = False,
              'included_packets':0,'included_frame_bytes':0,
              'orientation':'first observed packet; not initiator/responder',
              'scope':'IPv4 TCP/UDP','unit_packets':unit_packets}
+    if saturate_byte_count:
+        audit.update(saturated_byte_flows=0, saturated_frame_bytes_excess=0)
+    byte_limit = 2**64 - 1 if saturate_byte_count else BYTE_FIELD_MAX
     output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.canonical-',dir=output.parent) as work:
         temporary = Path(work)/'records.bin'
@@ -88,12 +99,12 @@ def convert_flows(flows: Path, output: Path, *, unit_packets: bool = False,
                     # Exact canonical counts must fit the old ABI; splitting would
                     # silently change the formal flow count.
                     packets = _integer(row['packet_count'],'packet_count',1,2**32-1)
-                    byte_count = _integer(row['byte_count'],'byte_count',1,2**32-1)
+                    byte_count = _integer(row['byte_count'],'byte_count',1,byte_limit)
                     first,first_int = _timestamp(row['start_time'])
                     last,last_int = _timestamp(row['end_time'])
                     if first>last:
                         raise ValueError('canonical flows: end_time before start_time')
-                    if 'frame_byte_count' in row and _integer(row['frame_byte_count'],'frame_byte_count',1,2**32-1)!=byte_count:
+                    if 'frame_byte_count' in row and _integer(row['frame_byte_count'],'frame_byte_count',1,byte_limit)!=byte_count:
                         raise ValueError('canonical flows: byte_count must equal frame_byte_count')
                     endpoints = sorted(((str(src),sport),(str(dst),dport)))
                     if not allow_segments:
@@ -108,11 +119,15 @@ def convert_flows(flows: Path, output: Path, *, unit_packets: bool = False,
                     if protocol not in (6,17):
                         audit['excluded_protocol']+=1
                         continue
+                    recorded_bytes = min(byte_count, BYTE_FIELD_MAX)
+                    if recorded_bytes != byte_count:
+                        audit['saturated_byte_flows']+=1
+                        audit['saturated_frame_bytes_excess']+=byte_count-recorded_bytes
                     target.write(RECORD.pack(src.packed.ljust(16,b'\0'),dst.packed.ljust(16,b'\0'),
-                        sport,dport,4,protocol,0,1 if unit_packets else packets,byte_count,first_int,last_int))
+                        sport,dport,4,protocol,0,1 if unit_packets else packets,recorded_bytes,first_int,last_int))
                     audit['included_flows']+=1
                     audit['included_packets']+=packets
-                    audit['included_frame_bytes']+=byte_count
+                    audit['included_frame_bytes']+=recorded_bytes
                 target.flush()
                 os.fsync(target.fileno())
             # link publishes atomically and fails if another writer won the name.

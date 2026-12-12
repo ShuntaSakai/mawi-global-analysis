@@ -203,6 +203,22 @@ def test_flow_parent_residual_remains_twenty_after_both_stages(compiled_two,tmp_
         assert next(x['flows'] for x in rows if x['src_prefix']=='192.0.2.0/29')==20
 
 
+def test_flow_basis_selection_ignores_byte_values(compiled_two,tmp_path):
+    """Saturating byte fields (flow runs only) cannot change what flow weights select."""
+    fork,_=compiled_two
+    def flows(byte_of):
+        return b''.join(record(src=f'192.0.2.{i%40+1}' if i<300 else f'203.0.113.{i%7+1}',port=10000+i,
+                               packets=i%5+1,byte_count=byte_of(i)) for i in range(400))
+    selections=[]
+    for name,byte_of in [('small',lambda i:64*(i%5+1)),('saturated',lambda i:2**32-1 if i%9==0 else 64*(i%5+1))]:
+        first=run(fork/'aguri3',flows(byte_of),'-W','-m','flow','-t','5')
+        second=run(fork/'agurim',first.stdout,'-W','-m','flow','-t','5')
+        assert first.returncode==second.returncode==0,second.stderr.decode()
+        _,rows=inspect(second.stdout,tmp_path,name)
+        selections.append([(r['src_prefix'],r['dst_prefix'],r['flows'],r['packets']) for r in rows])
+    assert selections[0]==selections[1] and len(selections[0])>1
+
+
 def test_basis_separates_packet_byte_and_flow_heavy_hosts(compiled_two,tmp_path):
     fork,_=compiled_two
     data=record(src='192.0.2.1',port=10000,packets=10000,byte_count=10000)
