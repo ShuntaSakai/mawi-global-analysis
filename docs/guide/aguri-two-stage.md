@@ -57,6 +57,23 @@ CC=gcc python3 scripts/build_agurim_two_stage.py \
 既存buildを編集せず、新しい出力先へ再buildする。パッチ/source hashが変わるため、
 このbuildを使うrun/cacheも新しいidentityとなる。旧run/cacheを同一条件として上書きしない。
 
+## 4 GiBを超えるフロー（flowモードのみ頭打ち）
+
+`aguri_flow` のパケット数とバイト数は32ビット（最大 4,294,967,295）。canonical のバイト数が
+これを超えるフローがあると、変換（`agurim_prime/input.py` の `convert_flows`）と検証
+（`agurim_prime/binary.py`）は停止する。flowモードは1レコードを1件として重み付けし、
+バイト数を選定に使わないので、flowモードの2段階runに限りバイト数を `2^32−1` で頭打ちにして記録する
+（`saturate_byte_count`）。キャッシュの `audits.input` に、頭打ちにした本数 `saturated_byte_flows` と
+切り捨てたバイト数 `saturated_frame_bytes_excess` を残し、`included_frame_bytes` は記録した値の合計とする
+（Aguri3・Agurimの合計と一致させるため）。packet・byteモードと直接のAgurim（`agurim_prime`）は従来どおり停止する。
+
+選定の結果は頭打ちの有無で変わらない（`tests/test_aguri_two_stage_c.py` で、バイト数だけが違う2つの入力の
+flowモードの選定が一致することを確認）。2段階runの出力に参考として載るバイト数だけが、該当フローを含む
+Prefixで実際より小さくなる。KSの表は `flows.csv` から計算するので影響しない。4 GiBを超えるフローがない
+入力では変換結果が従来とバイト単位で同一で、MAWI 202604081400 のflow runは作り直しても同じ18個を選び、
+KSの `prefix_stats.csv`・`frequencies.csv` も同一だった（2026-12-13）。CAIDA 15分では19本が該当し、
+切り捨ては 74,941,602,809 B。
+
 ## 実行：保存canonicalから3つのrunを新規作成
 
 ```sh

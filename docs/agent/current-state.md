@@ -14,7 +14,7 @@ and unique targets 2 for `syn_to_rst`. See the
 [execution runbook](../guide/real-data-execution-runbook.md) for preparation
 and storage boundaries.
 
-## CAIDA ingest (2026-12-08, scaled 2026-12-10)
+## CAIDA ingest (2026-12-08, 15-minute production 2026-12-13)
 
 CAIDA 2024-07-18 19:00 UTC (160 GiB, Ethernet, header-only, ~59 Gbps) carries ~29%
 of packets in MPLS. `scripts/decap_mpls.py` (`mpls-decap-v2`; v2 keeps the
@@ -47,8 +47,21 @@ Real-data checks: partitioned flows matched the single-process cache for CAIDA
 flows); chunked stages matched both a whole-table recomputation (CAIDA 1 min,
 681 MB vs 18.1 GB) and the old-code MAWI run `agurim-ipv4-tcp-udp-v4`. The
 CAIDA 1-minute data was made with `mpls-decap-v1`; its analysis numbers must not
-be mixed with v2 results. The 15-minute resource and disk plan and the
-production commands are in [the CAIDA ingest guide](../guide/caida-ingest.md).
+be mixed with v2 results.
+
+The 15-minute production run (`caida-20240718-1900-15m`, mpls-decap-v2,
+2026-12-10 to 12-13) is complete: 144,687,991 canonical flows, Overall IPv4
+TCP/UDP 134,853,081, selections of 25 (Aguri3 volume), 9 (two-stage flow) and 30
+(Random) native prefixes, the three KS bundles with figures, port composition,
+traffic classes with port details and the Phase 2 `web` size report. Two fixes
+came out of it: `aguri.py` streams gzip captures to Aguri3 on stdin (`-r -`)
+instead of decompressing to `/tmp` (cache identity unchanged; 1-minute
+candidates identical), and flow-weighted two-stage conversion saturates byte
+fields above 2^32−1 and audits the excess (19 flows, 74,941,602,809 B cut; flow
+selection and KS unaffected; packet/byte modes still stop). The MAWI two-stage
+flow run was rebuilt on flows-v4 with the current code and selected the same 18
+prefixes with byte-identical KS CSVs. Timings, disk use and the full command
+sequence are in [the CAIDA ingest guide](../guide/caida-ingest.md).
 
 `tests/test_aguri_two_stage_c.py::test_legacy_quickmerge_and_multiblock_controls_match`
 fails intermittently (1 of 20 runs on 2026-12-10): with `-H 10` the aguri3
