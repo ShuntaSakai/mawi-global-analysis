@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flow-size distributions · $dataset</title>
+<style>
+:root { color-scheme: light; --paper:#fff; --ground:#f1f5f8; --ink:#14273b; --muted:#4c6377;
+  --rule:#d6e0e8; --accent:#145787; --blue-tint:#eaf4fb; }
+* { box-sizing:border-box }
+body { margin:0; background:var(--ground); color:var(--ink); font:15px/1.5 system-ui,sans-serif }
+main { max-width:1440px; padding:clamp(.85rem,3vw,2.5rem); margin:auto }
+h1,h2,h3,p,figure { margin:0 }
+h1,h2,h3 { line-height:1.2 }
+h1 { font-size:clamp(1.9rem,4.5vw,3rem); letter-spacing:-.04em }
+h2 { font-size:1.28rem; letter-spacing:-.02em; margin-bottom:.9rem }
+h3 { font-size:1rem; margin-bottom:.55rem }
+a { color:var(--accent); text-underline-offset:.17em }
+header { border-top:4px solid var(--accent); padding-top:1.05rem; margin-bottom:1.1rem }
+header p { margin-top:.35rem; color:var(--muted) }
+.panel { padding:clamp(.85rem,2vw,1.4rem); background:var(--paper); border:1px solid var(--rule);
+  border-radius:12px; margin-bottom:1rem; min-width:0 }
+.controls { display:grid; grid-template-columns:minmax(9rem,1fr) minmax(9rem,1fr) minmax(14rem,2fr) minmax(9rem,1fr); gap:.7rem }
+label { min-width:0; font-weight:600 }
+label select,label input { display:block; width:100%; margin-top:.25rem }
+input,select,button { font:inherit; color:inherit }
+input[type=search],select { min-width:0; border:1px solid #97acbd; border-radius:6px; padding:.36rem .5rem; background:#fff }
+button { cursor:pointer }
+:focus-visible { outline:3px solid #2373a9; outline-offset:2px }
+.note { font-size:.88rem; color:var(--muted); margin-top:.5rem }
+.composition { display:grid; grid-template-columns:minmax(6.5rem,auto) minmax(0,1fr); gap:.45rem .65rem;
+  align-items:center; font-variant-numeric:tabular-nums }
+.bar { display:flex; overflow:hidden; min-height:1.55rem; border:1px solid var(--rule); border-radius:5px; background:#f4f7fa }
+.bar span { min-width:0 }
+.bar-empty { padding:0 .45rem; color:var(--muted); font-size:.85rem }
+.legend { display:flex; flex-wrap:wrap; gap:.28rem .8rem; margin:.65rem 0; color:var(--muted); font-size:.84rem }
+.legend span { display:inline-flex; align-items:center; gap:.32rem }
+.swatch { display:inline-block; width:.8em; height:.8em; border:1px solid #16365040; border-radius:2px; flex:none }
+.figures { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; align-items:start }
+.chart { display:block; width:100%; height:285px; overflow:visible }
+.chart text { fill:var(--muted); font:11px system-ui,sans-serif }
+.chart .axis-title { fill:var(--ink); font-size:12px }
+.chart .grid { stroke:#dce6ee; stroke-width:1 }
+.chart .axis { stroke:#617b90; stroke-width:1 }
+.line-key { display:inline-block; width:1.6rem; border-top:3px solid }
+.inline-field { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; font-size:.88rem }
+.inline-field select { width:auto; margin:0 }
+.scatter-layout { display:grid; grid-template-columns:minmax(0,2fr) minmax(13rem,1fr); gap:1rem }
+.scatter-frame { position:relative; min-width:0 }
+#scatter-chart { height:385px }
+.scatter-point { cursor:pointer }
+.scatter-point:focus .target { stroke:var(--accent); stroke-width:2px }
+#scatter-tooltip { position:absolute; z-index:2; max-width:min(86%,27rem); pointer-events:none;
+  background:#14273b; color:white; border-radius:6px; padding:.42rem .58rem; font-size:.8rem;
+  white-space:pre-wrap; overflow-wrap:anywhere }
+.method-filters { display:flex; flex-wrap:wrap; gap:.45rem 1rem; padding:0; border:0; margin:0 0 .75rem }
+.method-filters label { display:inline-flex; gap:.32rem; align-items:center }
+.method-filters legend { color:var(--muted); font-size:.88rem; margin-bottom:.25rem }
+#point-choices button { display:block; width:100%; text-align:left; margin:.35rem 0; padding:.35rem .5rem;
+  border:1px solid var(--rule); border-radius:5px; background:var(--blue-tint) }
+.table { overflow-x:auto }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; font-size:.88rem }
+th,td { border-bottom:1px solid var(--rule); padding:.37rem .56rem; text-align:right; white-space:nowrap }
+th { background:#edf3f7 }
+th:first-child,td:first-child { text-align:left }
+#ks-table td:nth-child(2),#ks-table th:nth-child(2),.wide-table td:nth-child(2) { text-align:left }
+#ks-table tbody tr { cursor:pointer }
+#ks-table tbody tr:hover,#ks-table tr[aria-current=true] { background:var(--blue-tint) }
+#ks-table tr[aria-current=true] td:first-child { box-shadow:inset 3px 0 var(--accent); font-weight:700 }
+.sort,.row-link { border:0; padding:0; background:transparent; color:var(--accent); font-weight:600 }
+.row-link { text-decoration:underline; text-underline-offset:.13em }
+.sort::after { content:' ↕'; color:var(--muted) }
+th[aria-sort=ascending] .sort::after { content:' ↑' }
+th[aria-sort=descending] .sort::after { content:' ↓' }
+.table-filters { display:flex; flex-wrap:wrap; align-items:end; gap:.65rem; margin-bottom:.6rem }
+.table-filters label { flex:0 1 15rem }
+.metric-table td:first-child { font-weight:600 }
+.positive { color:#12654b; font-weight:600 }
+.negative { color:#a13932; font-weight:600 }
+.details { display:grid; gap:.65rem; font-size:.88rem; overflow-wrap:anywhere }
+.details pre { overflow:auto; max-height:19rem; background:#f1f5f8; padding:.7rem; margin:.4rem 0 0 }
+summary { cursor:pointer; font-weight:600 }
+@media (max-width:900px) { .figures { grid-template-columns:1fr; gap:0 } .controls { grid-template-columns:1fr 1fr } }
+@media (max-width:640px) { .scatter-layout { grid-template-columns:1fr } #scatter-chart { height:330px } }
+@media (max-width:440px) { .controls { grid-template-columns:1fr } }
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>Flow-size distributions</h1>
+  <p>Dataset <strong>$dataset</strong> <span id="dataset-details"></span></p>
+</header>
+<section class="panel" aria-labelledby="selection-heading">
+  <h2 id="selection-heading">Selection</h2>
+  <div class="controls">
+    <label>Selection method<select id="selection-method"></select></label>
+    <label>Find Prefix<input id="prefix-search" type="search" placeholder="Filter by CIDR" autocomplete="off"></label>
+    <label>Prefix<select id="selection-prefix"></select></label>
+    <label>Traffic class<select id="selection-class"></select></label>
+  </div>
+  <p class="note" id="selection-note" aria-live="polite"></p>
+  <p class="note">The initial Prefix is a display default. Choose any Prefix to explore the results.</p>
+  <noscript><p class="note">Enable JavaScript to use the dashboard. The report folder also includes the original static SVG exports.</p></noscript>
+</section>
+<section class="panel" aria-labelledby="composition-heading">
+  <h2 id="composition-heading">Traffic-class composition</h2>
+  <div id="composition-bars" class="composition"></div>
+  <div id="composition-legend" class="legend" aria-label="Traffic-class colors"></div>
+  <details open><summary>Flow counts and shares by class</summary>
+    <div class="table"><table><thead><tr><th scope="col">Class</th><th scope="col">Overall flows</th>
+      <th scope="col">Overall share</th><th scope="col">Prefix flows</th><th scope="col">Prefix share</th>
+      <th scope="col">Prefix − Overall (pp)</th></tr></thead><tbody id="composition-rows"></tbody></table></div>
+  </details>
+</section>
+<div class="figures">
+  <section class="panel" aria-labelledby="class-heading">
+    <h2 id="class-heading">Class flow-size CDF</h2>
+    <p id="class-status" class="note" aria-live="polite"></p>
+    <svg id="class-chart" class="chart" role="img" aria-label="Overall and Prefix CDF for the selected class"></svg>
+    <div id="class-legend" class="legend"></div>
+    <div class="table"><table class="metric-table"><thead><tr><th scope="col">Metric</th><th scope="col">Overall</th><th scope="col">Prefix</th></tr></thead>
+      <tbody id="class-rows"></tbody></table></div>
+  </section>
+  <section class="panel" aria-labelledby="adjusted-heading">
+    <h2 id="adjusted-heading">Composition-adjusted CDF</h2>
+    <p id="adjusted-status" class="note"></p>
+    <svg id="adjusted-chart" class="chart" role="img" aria-label="Original Overall, adjusted Overall, and Prefix CDFs"></svg>
+    <div id="adjusted-legend" class="legend"></div>
+    <label class="inline-field">Maximum gap marker<select id="adjusted-marker">
+      <option value="original">D original</option><option value="adjusted">D adjusted</option>
+      <option value="composition">D composition</option><option value="none">Hide marker</option>
+    </select></label>
+    <div class="table"><table class="metric-table"><thead><tr><th scope="col">Metric</th><th scope="col">Distance</th>
+      <th scope="col">x*</th></tr></thead><tbody id="adjusted-rows"></tbody></table></div>
+  </section>
+</div>
+<section class="panel" aria-labelledby="scatter-heading">
+  <h2 id="scatter-heading">KS distance by selection method</h2>
+  <fieldset id="scatter-filters" class="method-filters"><legend>Show methods</legend></fieldset>
+  <div class="scatter-layout">
+    <div class="scatter-frame">
+      <svg id="scatter-chart" class="chart" aria-label="Original versus adjusted KS distance. Select a point to open its Prefix."></svg>
+      <div id="scatter-tooltip" role="tooltip" hidden></div>
+    </div>
+    <div>
+      <p class="note">The dashed line is y = x. Select a point to inspect its Prefix.</p>
+      <p id="scatter-note" class="note"></p>
+      <div id="point-choices" aria-live="polite"></div>
+    </div>
+  </div>
+</section>
+<section class="panel" aria-labelledby="ks-heading">
+  <h2 id="ks-heading">KS results by Prefix</h2>
+  <div class="table-filters">
+    <label>Search KS results<input id="ks-search" type="search" placeholder="CIDR or selection method" autocomplete="off"></label>
+    <label>Selection method<select id="ks-method-filter"></select></label>
+  </div>
+  <p id="ks-table-count" class="note" aria-live="polite"></p>
+  <div class="table"><table id="ks-table"><thead><tr><th scope="col">Selection method</th><th scope="col">Prefix</th>
+    <th scope="col"><button class="sort" data-sort="length">Prefix length</button></th>
+    <th scope="col"><button class="sort" data-sort="flows">Flows</button></th>
+    <th scope="col"><button class="sort" data-sort="original">D original</button></th>
+    <th scope="col"><button class="sort" data-sort="adjusted">D adjusted</button></th>
+    <th scope="col"><button class="sort" data-sort="composition">D composition</button></th>
+    <th scope="col"><button class="sort" data-sort="delta">Delta D</button></th></tr></thead><tbody></tbody></table></div>
+</section>
+<section class="panel wide-table" aria-labelledby="stats-heading">
+  <h2 id="stats-heading">Selection method statistics</h2>
+  <p class="note">Each Prefix contributes one observation. Sample sizes and Prefix lengths may differ between methods.</p>
+  $stats_table
+  <p class="note"><a data-csv="selection_method_stats.csv" href="selection_method_stats.csv" download="selection_method_stats.csv">Download method statistics</a></p>
+</section>
+<section class="panel" aria-labelledby="changes-heading">
+  <h2 id="changes-heading">Change after composition adjustment</h2>
+  <p class="note">Counts use exact rational comparisons. Empty Prefixes contribute to the undefined count.</p>
+  $changes_table
+  <p class="note"><a data-csv="selection_method_changes.csv" href="selection_method_changes.csv" download="selection_method_changes.csv">Download distance change counts</a></p>
+</section>
+<section class="panel details" aria-labelledby="definitions-heading">
+  <h2 id="definitions-heading">Definitions and provenance</h2>
+  <p>Overall includes every saved canonical bidirectional IPv4 TCP/UDP flow. A flow belongs to a native Prefix
+    if either endpoint is inside it. Membership can overlap across Prefixes. Flow size is packet_count.</p>
+  <p>CDFs are right-continuous steps over the exact support. Adjustment weights Overall class CDFs by the Prefix’s
+    flow-count shares. KS is the descriptive maximum absolute CDF gap. x* is the smallest flow size attaining it.
+    Markers are shown for positive gaps.</p>
+  <p>Delta D = D original − D adjusted. Positive values indicate a smaller gap after adjustment. KS distances
+    are generally nonadditive. Delta D is descriptive and does not estimate a causal effect or a share of responsibility.</p>
+  <p>The dashboard checks saved Phase 2 bundles and reconstructed distributions. The provenance below carries
+    forward the canonical-input and membership verification records saved with each bundle.</p>
+  <div id="provenance"></div>
+</section>
+</main>
+<script id="phase2-data" type="application/json">$data</script>
+<script>
+$script
+</script>
+</body>
+</html>

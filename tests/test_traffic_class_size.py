@@ -5,6 +5,7 @@ import csv
 from fractions import Fraction
 import json
 import os
+import re
 
 import pytest
 
@@ -193,6 +194,27 @@ def test_render_uses_only_phase2_bundles(tmp_path):
     assert main(args) == 0
     for name in ('class_cdf.svg', 'adjusted_cdf.svg', 'ks_change.svg', 'index.html'):
         assert (rendered / name).stat().st_size > 0
+    data = dashboard_data(rendered)
+    assert data['initial'] == {'method': 'volume', 'prefix': A, 'trafficClass': 'web'}
+    assert len(data['classes']) == 13
+    method = data['methods'][0]
+    by_prefix = {p['prefix']: p for p in method['prefixes']}
+    assert set(by_prefix) == {A, B, '198.18.100.0/24'}
+    assert by_prefix['198.18.100.0/24']['adjusted'] == []
+    assert by_prefix['198.18.100.0/24']['distances']['original'] is None
+    original = {c['name']: dict(data['overall']['frequencies'][i]) for i, c in enumerate(data['classes'])}
+    selected = {c['name']: dict(by_prefix[A]['frequencies'][i]) for i, c in enumerate(data['classes'])}
+    # Independently calculate the curve using direct rational weighting on the union support.
+    weights = {name: sum(counts.values()) for name, counts in selected.items() if counts}
+    support = sorted(set().union(*(original[name] for name in weights)))
+    adjusted = [float(sum(Fraction(w, sum(weights.values())) * Fraction(
+        sum(count for size, count in original[name].items() if size <= x), sum(original[name].values()))
+        for name, w in weights.items())) for x in support]
+    assert by_prefix[A]['adjusted'] == adjusted
+    saved = next(row for row in rows(output / 'composition_adjusted_ks.csv') if row['prefix'] == A)
+    assert by_prefix[A]['distances']['adjusted'] == {
+        'value': saved['d_adjusted'], 'exact': saved['exact_adjusted'], 'x': int(saved['x_adjusted']),
+    }
     metrics = {r['metric']: r for r in rows(rendered / 'selection_method_stats.csv')}
     assert metrics['flows']['prefix_count'] == '3' and metrics['flows']['valid_count'] == '3'
     assert metrics['d_original']['valid_count'] == '2'
@@ -226,6 +248,11 @@ def test_compare_methods_rejects_different_overall_even_with_verified_output_has
     assert main(args) == 0
     assert {r['selection_method'] for r in rows(out / 'selection_method_stats.csv')} == {
         'volume', 'flow_count', 'random24'}
+    data = dashboard_data(out)
+    assert data['initial']['prefix'] == SEL and data['initial']['method'] == 'random24'
+    assert [(m['name'], p['prefix']) for m in data['methods'] for p in m['prefixes']].count(('volume', A)) == 1
+    assert any(p['prefix'] == A for m in data['methods'] if m['name'] == 'flow_count' for p in m['prefixes'])
+    assert set(data['overall']) == {'frequencies', 'classes'}
     scatter = (out / 'ks_change.svg').read_text()
     # Each coincident coordinate carries a mark for each of the two methods.
     assert scatter.count(f'flow_count / {A} / n=15') == 2
@@ -312,6 +339,15 @@ def test_saved_selection_recomputes_same_results_and_separates_evidence(tmp_path
     assert after['validation']['ks_original_distance_and_x']
     for name in ('class_frequencies.csv', 'class_size_stats.csv', 'composition_adjusted_ks.csv'):
         assert (direct / name).read_bytes() == (reused / name).read_bytes()
+    if not with_content_hash:
+        inputs[0].rename(tmp_path / 'canonical-offline')
+        report = tmp_path / 'reused-report'
+        assert main(['render', '--input', str(reused), '--output', str(report)]) == 0
+        method = dashboard_data(report)['methods'][0]
+        assert method['selectionHistory'] == history
+        assert method['selectionReuse'] == provenance['selection_reuse']
+        report_summary = json.loads((report / 'summary.json').read_text())
+        assert report_summary['inputs']['flow_count']['selection_reuse'] == provenance['selection_reuse']
 
 
 def _rebind_selection_bundle(inputs, update_history=None):
@@ -405,3 +441,110 @@ def test_saved_selection_does_not_treat_a_broken_symlink_as_absent(tmp_path, cap
     assert aggregate(inputs, output, '--use-saved-selection') == 1
     assert 'selection run manifest unreadable' in capsys.readouterr().err
     assert not output.exists()
+
+
+def dashboard_data(report):
+    html = (report / 'index.html').read_text()
+    embedded = re.search(r'<script id="phase2-data" type="application/json">(.*?)</script>', html, re.S)
+    assert embedded, 'dashboard data should be embedded for offline use'
+    return json.loads(embedded[1])
+
+
+@pytest.mark.parametrize(('name', 'predicate', 'field', 'value', 'error'), [
+    ('class_frequencies.csv', lambda r: r['prefix'] == B, 'frequency', '9999', 'class flow or packet counts'),
+    ('class_size_stats.csv', lambda r: r['prefix'] == B and r['ks_distance'], 'x_star', '99', 'class KS'),
+    ('composition_adjusted_ks.csv', lambda r: r['prefix'] == B, 'flows', '9999', 'Prefix flow or packet counts'),
+    ('composition_adjusted_ks.csv', lambda r: r['prefix'] == B, 'exact_adjusted', '0', 'adjusted KS'),
+    ('composition_adjusted_ks.csv', lambda r: r['prefix'] == B, 'x_composition', '99', 'composition KS'),
+    ('composition_adjusted_ks.csv', lambda r: r['prefix'] == B, 'exact_original', '1/0', 'original KS'),
+    ('composition_adjusted_ks.csv', lambda r: r['prefix'] == B, 'delta_d', '0.99', 'delta_d'),
+    ('composition_adjusted_ks.csv', lambda r: r['prefix'] == B, 'delta_d', '0.99', 'sha256 mismatch'),
+])
+def test_render_validates_noninitial_prefixes(tmp_path, capsys, name, predicate, field, value, error):
+    inputs = build_inputs(tmp_path, 'fixture')
+    output = tmp_path / 'phase2'
+    assert aggregate(inputs, output) == 0
+    path = output / name
+    content = rows(path)
+    row = next(r for r in content if predicate(r))
+    assert row[field] != value
+    row[field] = value
+    with path.open('w', newline='') as stream:
+        writer = csv.DictWriter(stream, fieldnames=content[0].keys())
+        writer.writeheader()
+        writer.writerows(content)
+    if error != 'sha256 mismatch':
+        update_summary(output, lambda s: s['files'][name].update(sha256=sha256_file(path)))
+    rendered = tmp_path / 'report'
+    assert main(['render', '--input', str(output), '--prefix', A, '--output', str(rendered)]) == 1
+    assert error in capsys.readouterr().err
+    assert not rendered.exists()
+
+
+def test_render_rejects_a_canonical_hash_contradicting_saved_provenance(tmp_path, capsys):
+    inputs = build_inputs(tmp_path, 'fixture')
+    bundle, report = tmp_path / 'phase2', tmp_path / 'report'
+    assert aggregate(inputs, bundle) == 0
+    update_summary(bundle, lambda s: s.update(canonical_flows_sha256='0' * 64))
+    assert main(['render', '--input', str(bundle), '--output', str(report)]) == 1
+    assert 'inconsistent saved canonical or selection provenance' in capsys.readouterr().err
+    assert not report.exists()
+
+
+def test_render_huge_adjusted_masses_and_a_single_flow(tmp_path):
+    from mawi_global_analysis.traffic_class_size import analysis
+    from mawi_global_analysis.traffic_class_size.metrics import mixture_frequencies, pooled
+
+    inputs = build_inputs(tmp_path, 'fixture')
+    bundle = tmp_path / 'phase2'
+    assert aggregate(inputs, bundle) == 0
+    overall = {'web': {1: 10**25 + 7, 11: 1}, 'dns': {2: 10**25 + 23, 17: 3}}
+    # Both Overall class counts are large and coprime; LCM expansion must
+    # remain in Python. A and B are distinct cases with two flows and one.
+    observed = {A: {'web': {11: 1}, 'dns': {17: 1}}, B: {'dns': {17: 1}}}
+    assert max(mixture_frequencies(overall, {'web': 1, 'dns': 1}).values()) > 2**53
+    prefix_order = (A, B)
+    summary = json.loads((bundle / 'summary.json').read_text())
+    order = summary['class_rule']['order']
+    ids = ('fixture', 'baseline', None, 'volume')
+    observed = {p: {c: sizes.get(c, {}) for c in order} for p, sizes in observed.items()}
+    overall = {c: overall.get(c, {}) for c in order}
+
+    def population(table):
+        return ks_analysis.Population(sum(table.values()), sum(x * n for x, n in table.items()), 0, table)
+
+    populations = {p: {c: population(table) for c, table in sizes.items()}
+                   for p, sizes in {ks_analysis.OVERALL: overall, **observed}.items()}
+    whole = pooled(overall)
+    results = []
+    for p in prefix_order:
+        freq = pooled(observed[p])
+        results.append(ks_analysis.PrefixResult(p, int(p.split('/')[-1]), population(freq),
+                                               ks_analysis.ks_exact(whole, freq)))
+    result = ks_analysis.AnalysisResult('fixture', 'baseline', population(whole), results, {}, {})
+    saved = {r[0]: dict(zip(ks_analysis.STATS_COLUMNS, r)) for r in ks_analysis.stats_rows(result)}
+    seq = [(ks_analysis.OVERALL, overall), *observed.items()]
+    exports = {
+        'class_frequencies.csv': (analysis.FREQUENCIES, (
+            (*ids, p, c, size, count) for p, sizes in seq for c, table in sizes.items() for size, count in table.items())),
+        'class_size_stats.csv': (analysis.CLASS_STATS, analysis._class_stats(ids, populations)),
+        'composition_adjusted_ks.csv': (analysis.PREFIX_STATS, analysis._prefix_stats(ids, result, saved, populations)),
+    }
+    for filename, (columns, values) in exports.items():
+        path = bundle / filename
+        count = pc._write_csv(path, columns, values)
+        summary['files'][filename] = {'sha256': sha256_file(path), 'row_count': count}
+    summary['selected_prefixes'] = list(prefix_order)
+    (bundle / 'summary.json').write_text(json.dumps(summary))
+    report = tmp_path / 'report'
+    assert main(['render', '--input', str(bundle), '--prefix', B, '--output', str(report)]) == 0
+    data = dashboard_data(report)
+    web = next(i for i, c in enumerate(data['classes']) if c['name'] == 'web')
+    assert data['overall']['frequencies'][web] == [[1, str(10**25 + 7)], [11, 1]]
+    a, b = data['methods'][0]['prefixes']
+    expected = mixture_frequencies(overall, {'web': 1, 'dns': 1})
+    probabilities = [float(Fraction(sum(v for k, v in expected.items() if k <= x), sum(expected.values())))
+                     for x in sorted(expected)]
+    assert a['adjusted'] == probabilities
+    assert all(isinstance(y, float) and 0 < y <= 1 for y in probabilities)
+    assert b['flows'] == 1 and data['initial']['prefix'] == B

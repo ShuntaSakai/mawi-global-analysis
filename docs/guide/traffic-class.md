@@ -243,7 +243,7 @@ uv run python -m mawi_global_analysis.traffic_class_size render \
   --input "$R/traffic-class-size-canonical-2stage-flow-t1-h0-v4" \
   --input "$R/traffic-class-size-random24-n30-s20260408" \
   --traffic-class web \
-  --output "$R/traffic-class-size-report"
+  --output "$R/traffic-class-size-report-interactive"
 ```
 
 CAIDA でも同じ CLI を使う。`R` を対象データセットの `results` ディレクトリに変更し、
@@ -288,9 +288,24 @@ Phase 1 と完全一致させてから bundle を公開する。
 最大差位置は同値なら最小の `packet_count` を使う。KS が 0 のときも同じ規則を適用する。
 `delta_d` は正なら縮小、負なら拡大を表す。距離は加法的でないため、差分を原因別の寄与率として扱えない。
 
-`render` は入力 bundle の Overall クラス別度数が方法間で完全一致することを検証する。
-`index.html` と3つの SVG、選定方法別の記述統計と KS 増減の件数を CSV で出す。
-`--method` と `--prefix` で CDF の対象を、`--traffic-class` でクラスを指定できる。
-Prefix を省略した場合は対象方法の先頭の非空 Prefix、クラスを省略した場合はその Prefix の最多クラスを使う。
-選定方法別の統計では各 Prefix を等しく扱い、Overall と未定義値を除く。四分位数は線形補間、距離の
-増減・同値の件数は厳密な有理数比較による。少数フローの Prefix も表に含み、比較には Prefix 長や標本数などの違いが含まれる。
+### 保存済み bundle のダッシュボード
+
+上の `render` コマンドは、保存済み Phase 2 bundle だけで実行できる。`index.html` をローカルブラウザで
+開くと、選定方法・Prefix・クラスを切り替えられる。Prefix を変更するとフロー数ベースの構成比、2つの CDF、
+KS の数値と一覧の選択行が連動する。クラスの選択はクラス別 CDF とその統計に反映される。CDF の x* における
+最大差マーカーは正の KS に表示し、調整前後の図では表示するマーカーを選べる。
+
+KS 散布図の点と一覧表の行からも Prefix を選べる。重なった点を選ぶと、候補の Prefix が一覧に表示される。
+一覧の検索・数値ソートと散布図の方法別フィルタは、それぞれの表示に適用する。記述統計では各 Prefix を
+等しく扱い、Overall と未定義値を除く。少数フローの Prefix も一覧に含まれる。四分位数は線形補間、距離の
+増減・同値は厳密な有理数比較による。
+
+`--method`、`--prefix`、`--traffic-class` はダッシュボードと静的 SVG の初期対象を指定する。
+省略した場合は入力順の方法、その先頭の非空 Prefix、その Prefix の最多クラスを使う。
+`index.html` に度数・調整後 CDF の表示値・統計 CSV を埋め込む。共通 Overall の度数は1組だけ保持する。
+静的な `class_cdf.svg`、`adjusted_cdf.svg`、`ks_change.svg` と統計 CSV も従来のファイル名で出力する。
+
+描画時に、bundle のハッシュ・共通 Overall・全 Prefix のクラス別件数と度数、厳密な KS と最大差位置を照合する。
+調整後 CDF は Python の正確な整数質量から描画用に正規化し、すべての support を保持する。
+`summary.json` に初期対象、出力ハッシュ、検証結果と入力 bundle の `selection_reuse` を保存する。
+CAIDA でも実際の Phase 2 bundle のパス3つを `--input` に指定して描画できる。

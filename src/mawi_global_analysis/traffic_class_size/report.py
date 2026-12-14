@@ -7,6 +7,7 @@ from html import escape
 from itertools import accumulate
 import json
 from pathlib import Path
+import re
 from xml.etree import ElementTree
 
 from mawi_global_analysis import service_port
@@ -17,6 +18,7 @@ from mawi_global_analysis.traffic_class.analysis import _publish, _verified
 from mawi_global_analysis.traffic_class.figure import CATEGORICAL, class_colors, plt
 
 from .analysis import CLASS_STATS, FREQUENCIES, PREFIX_STATS, SCHEMA, code_identity, read_rows, saved_class_rule, saved_rule
+from .dashboard import prepare_method, write_dashboard
 from .metrics import DISTANCES, mixture_frequencies, pooled
 
 METRICS = ('prefix_length', 'flows', 'mean', 'single_packet_share', 'le3_packet_share',
@@ -65,7 +67,7 @@ def _load(path):
     rule = saved_class_rule(summary['class_rule'])
     saved_rule(summary['service_port_rule'], service_port.parse_rule, 'service port')
     prefixes = list(_checked_rows(path, summary, 'composition_adjusted_ks.csv', PREFIX_STATS))
-    if [row['prefix'] for row in prefixes] != summary['selected_prefixes'] or \
+    if not prefixes or [row['prefix'] for row in prefixes] != summary['selected_prefixes'] or \
             len({row['prefix'] for row in prefixes}) != len(prefixes) or OVERALL in summary['selected_prefixes']:
         raise ValueError(f'{path}: inconsistent selected Prefixes')
     classes = list(_checked_rows(path, summary, 'class_size_stats.csv', CLASS_STATS))
@@ -76,8 +78,8 @@ def _load(path):
     return Bundle(path, summary, {row['prefix']: row for row in prefixes}, class_index)
 
 
-def _read_frequencies(bundle, wanted_prefix=None):
-    tables = {prefix: {name: {} for name in bundle.order} for prefix in (OVERALL, wanted_prefix) if prefix}
+def _read_frequencies(bundle):
+    tables = {prefix: {name: {} for name in bundle.order} for prefix in (OVERALL, *bundle.prefixes)}
     last_key = None
     prefix_rank = {prefix: rank for rank, prefix in enumerate((OVERALL, *bundle.prefixes))}
     class_rank = {name: rank for rank, name in enumerate(bundle.order)}
@@ -90,8 +92,7 @@ def _read_frequencies(bundle, wanted_prefix=None):
         if last_key is not None and key <= last_key:
             raise ValueError(f'{bundle.path}: duplicate or unordered class frequency {row}')
         last_key = key
-        if prefix in tables:
-            tables[prefix][name][size] = count
+        tables[prefix][name][size] = count
     return tables
 
 
@@ -109,8 +110,19 @@ def _choose(bundles, method, prefix):
 
 def _definition_identity(bundle):
     s = bundle.summary
-    return (s['dataset_id'], s['run_name'], s['provenance']['source_run_manifest_sha256'],
-            s['canonical_flows_sha256'], s['class_rule']['sha256'], s['service_port_rule']['sha256'])
+    provenance = s['provenance']
+    ids = s['dataset_id'], s['run_name']
+    digests = (provenance['source_run_manifest_sha256'], s['canonical_flows_sha256'],
+               s['class_rule']['sha256'], s['service_port_rule']['sha256'])
+    if any(not isinstance(value, str) or not value for value in ids) or any(
+            not isinstance(value, str) or not re.fullmatch(r'[0-9a-f]{64}', value) for value in digests):
+        raise ValueError(f'{bundle.path}: invalid canonical run or rule identity')
+    recorded = provenance['source_artifacts']['flows']['recorded_sha256']
+    history = provenance.get('selection_run') or {}
+    if (recorded is not None and recorded != s['canonical_flows_sha256']) or \
+            history.get('run_name') != s['selection_run']:
+        raise ValueError(f'{bundle.path}: inconsistent saved canonical or selection provenance')
+    return (*ids, *digests)
 
 
 def _metric_values(bundle):
@@ -217,14 +229,12 @@ def _draw_scatter(bundles, path):
     fig, ax = plt.subplots(figsize=(6.2, 5.5), layout='constrained')
     coordinates = {}
     tooltips = {}
-    points = []
     try:
         ax.plot([0, 1], [0, 1], '--', lw=1, color='#87919b', label='y = x')
         for index, bundle in enumerate(bundles):
             color = CATEGORICAL[index % len(CATEGORICAL)]
             ax.scatter([], [], color=color, label=bundle.method)
             for prefix, row in bundle.prefixes.items():
-                points.append((bundle.method, prefix, row['flows'], row['d_original'], row['d_adjusted']))
                 if not row['d_original']:
                     continue
                 xy = float(row['d_original']), float(row['d_adjusted'])
@@ -256,7 +266,6 @@ def _draw_scatter(bundles, path):
         title.text = '\n'.join(labels)
         groups[gid].insert(0, title)
     svg.write(path, encoding='utf-8', xml_declaration=True)
-    return points
 
 
 def _table(headers, rows):
@@ -264,43 +273,6 @@ def _table(headers, rows):
     body = ''.join('<tr>' + ''.join(f'<td>{escape(str(cell) if cell is not None else "—")}</td>' for cell in row)
                    + '</tr>' for row in rows)
     return f'<div class="table"><table><thead><tr>{cols}</tr></thead><tbody>{body}</tbody></table></div>'
-
-
-def _write_html(work, title, stats, changes, points):
-    document = f'''<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{escape(title)}</title>
-<style>
-body {{ margin: 2rem auto; padding: 0 1rem; max-width: 72rem; font: 15px/1.55 system-ui, sans-serif; color: #182535 }}
-h1, h2 {{ line-height: 1.2 }}
-.figures {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 27rem), 1fr)); gap: 1rem }}
-figure {{ margin: 0 }}
-figure img, figure object {{ width: 100%; display: block; max-width: 46rem }}
-.table {{ overflow-x: auto }}
-table {{ border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums }}
-th, td {{ padding: .35rem .6rem; border-bottom: 1px solid #dce2e7; text-align: left }}
-th {{ background: #f0f4f7; white-space: nowrap }}
-</style>
-<h1>{escape(title)}</h1>
-<div class="figures">
-<figure><h2>Class flow-size CDF</h2><img src="class_cdf.svg" alt="Overall and Prefix class CDFs"></figure>
-<figure><h2>Composition-adjusted CDF</h2><img src="adjusted_cdf.svg" alt="Overall, adjusted Overall, and Prefix CDFs"></figure>
-</div>
-<h2>KS distance by selection method</h2>
-<figure><object type="image/svg+xml" data="ks_change.svg" aria-label="Original versus adjusted KS scatter"></object></figure>
-{_table(('Selection method', 'Prefix', 'Flows', 'D original', 'D adjusted'), points)}
-<h2>Selection method statistics</h2>
-<p>Each selected Prefix contributes one observation. Interpret the distances alongside flow counts, especially for small samples.
-Prefix lengths and other characteristics can differ by selection method. The distances describe the observed distributions.</p>
-{_table(STAT_COLUMNS, stats)}
-<h2>Change after composition adjustment</h2>
-<p>{COMPARISON} Empty Prefixes contribute to the undefined count.</p>
-{_table(CHANGE_COLUMNS, changes)}
-<p><a href="selection_method_stats.csv">Download method statistics</a> ·
-<a href="selection_method_changes.csv">Download distance change counts</a></p>
-</html>
-'''
-    (work / 'index.html').write_text(document, encoding='utf-8')
 
 
 def render_report(paths, output, *, method=None, prefix=None, traffic_class=None):
@@ -312,31 +284,61 @@ def render_report(paths, output, *, method=None, prefix=None, traffic_class=None
         if any(_definition_identity(bundle) != first for bundle in bundles[1:]):
             raise ValueError('bundles must share the dataset, source run, canonical flows and both rules')
         chosen, selected_prefix = _choose(bundles, method, prefix)
-        tables = _read_frequencies(chosen, selected_prefix)
-        for bundle in bundles:
-            if bundle is not chosen and _read_frequencies(bundle)[OVERALL] != tables[OVERALL]:
-                raise ValueError(f'{bundle.method}: Overall class frequencies differ between selection methods')
         name = traffic_class or max(chosen.order, key=lambda c: int(chosen.classes[selected_prefix, c]['flows']))
         if name not in chosen.order:
             raise ValueError(f'unknown traffic class: {name}')
-        stats, changes = [], []
-        for bundle in bundles:
+        stats, changes, methods = [], [], []
+        overall, overall_data = None, None
+        for index, bundle in enumerate(bundles):
+            tables = _read_frequencies(bundle)
+            if overall is not None and tables[OVERALL] != overall:
+                raise ValueError(f'{bundle.method}: Overall class frequencies differ between selection methods')
+            method_overall, prefixes = prepare_method(bundle, tables, include_overall=overall is None)
+            if overall is None:
+                overall, overall_data = tables[OVERALL], method_overall
+            if bundle is chosen:
+                chosen_tables = {OVERALL: overall, selected_prefix: tables[selected_prefix]}
+            provenance = bundle.summary['provenance']
+            methods.append({'name': bundle.method, 'color': CATEGORICAL[index % len(CATEGORICAL)],
+                            'prefixes': prefixes, 'selectionRun': bundle.summary['selection_run'],
+                            'selectionHistory': provenance.get('selection_run'),
+                            'selectionReuse': provenance.get('selection_reuse')})
             values, counts = _metric_values(bundle)
             stats.extend((bundle.method, metric, len(bundle.prefixes), len(samples), *_quantiles(samples))
                          for metric, samples in values.items())
             changes.append((bundle.method, *counts))
-        _draw_cdfs(chosen, selected_prefix, name, tables, work)
-        points = _draw_scatter(bundles, work / 'ks_change.svg')
+        _draw_cdfs(chosen, selected_prefix, name, chosen_tables, work)
+        _draw_scatter(bundles, work / 'ks_change.svg')
         _write_csv(work / 'selection_method_stats.csv', STAT_COLUMNS, stats)
         _write_csv(work / 'selection_method_changes.csv', CHANGE_COLUMNS, changes)
-        _write_html(work, f'Flow-size distributions · {first[0]}', stats, changes, points)
+        colors = class_colors(chosen.order)
+        selection = {'method': chosen.method, 'prefix': selected_prefix, 'traffic_class': name}
+        dashboard = write_dashboard(work, {
+            'dataset': first[0], 'run': first[1], 'canonicalFlowsSha256': first[3],
+            'sourceManifestSha256': first[2], 'classRuleSha256': first[4], 'serviceRuleSha256': first[5],
+            'classes': [{'name': c, 'color': colors[c]} for c in chosen.order],
+            'overall': overall_data, 'methods': methods,
+            'initial': {'method': chosen.method, 'prefix': selected_prefix, 'trafficClass': name},
+            'downloads': {file: (work / file).read_text(encoding='utf-8')
+                          for file in ('selection_method_stats.csv', 'selection_method_changes.csv')},
+        }, _table(STAT_COLUMNS, stats), _table(CHANGE_COLUMNS, changes))
         manifest = {
             'schema_version': 'traffic-class-size-report-v1',
             'dataset_id': first[0], 'run_name': first[1], 'canonical_flows_sha256': first[3],
-            'inputs': {b.method: {'path': str(b.path), 'summary_sha256': sha256_file(b.path / 'summary.json')}
+            'inputs': {b.method: {'path': str(b.path), 'summary_sha256': sha256_file(b.path / 'summary.json'),
+                                  'selection_run': b.summary['provenance'].get('selection_run'),
+                                  'selection_reuse': b.summary['provenance'].get('selection_reuse')}
                        for b in bundles},
-            'validation': {'overall_class_frequencies_match_across_methods': len(bundles) > 1},
-            'cdf_selection': {'method': chosen.method, 'prefix': selected_prefix, 'traffic_class': name},
+            'validation': {'overall_class_frequencies_match_across_methods': len(bundles) > 1,
+                           'saved_bundle_schemas_file_hashes_and_source_identities': True,
+                           'saved_rule_hashes_and_class_order': True,
+                           'all_prefix_and_class_counts_and_packet_totals': True,
+                           'all_cdf_support_and_normalization': True,
+                           'all_saved_ks_distances_and_maximum_positions': True},
+            'cdf_selection': selection,
+            'dashboard': {'format': 'offline-interactive-html-v1', 'prefix_count': sum(len(b.prefixes) for b in bundles),
+                          'class_count': len(chosen.order), 'cdf_values': 'normalized display values on exact support',
+                          **dashboard},
             'quantiles': QUARTILES, 'distance_comparison': COMPARISON, 'code': code_identity(),
             'files': {p.name: {'sha256': sha256_file(p)} for p in sorted(work.iterdir())},
         }
