@@ -26,36 +26,39 @@ def _share(count, total):
     return count / total if total else None
 
 
-def _class_data(bundle, prefix, tables, overall):
+def validate_class_stats(row, table, overall, n, total, label):
     """Check the saved class statistics against the exact packet-count support."""
+    packets = sum(size * count for size, count in table.items())
+    if (n, packets) != (int(row['flows']), int(row['packets'])):
+        raise ValueError(f'{label}: class flow or packet counts differ from saved statistics')
+    if any(count > overall.get(size, 0) for size, count in table.items()):
+        raise ValueError(f'{label}: Prefix frequency exceeds the Overall class frequency')
+    one = table.get(1, 0)
+    short = one + table.get(2, 0) + table.get(3, 0)
+    shares = {'flow_share': _share(n, total), 'mean': _share(packets, n),
+              'single_packet_share': _share(one, n), 'le3_packet_share': _share(short, n)}
+    if any(not _number_matches(row[key], value) for key, value in shares.items()) or \
+            (int(row['single_packet_flows']), int(row['le3_packet_flows'])) != (one, short) or \
+            row['median'] != (median(table, n) if n else ''):
+        raise ValueError(f'{label}: class size statistics differ from saved frequencies')
+    result = ks_exact(overall, table) if n else None
+    if (not _number_matches(row['ks_distance'], result.value if result else None) or
+            (int(row['x_star']) if row['x_star'] else None) != (result.x_star if result else None)):
+        raise ValueError(f'{label}: class KS distance or x* disagrees with the saved statistics')
+
+
+def _class_data(bundle, prefix, tables, overall):
     counts = {name: sum(table.values()) for name, table in tables.items()}
     total = sum(counts.values())
     stats = []
     for name in bundle.order:
-        row, table = bundle.classes[prefix, name], tables[name]
+        row = bundle.classes[prefix, name]
         n = counts[name]
-        label = f'{bundle.method} {prefix} {name}'
-        packets = sum(size * count for size, count in table.items())
-        if (n, packets) != (int(row['flows']), int(row['packets'])):
-            raise ValueError(f'{label}: class flow or packet counts differ from saved statistics')
-        if any(count > overall[name].get(size, 0) for size, count in table.items()):
-            raise ValueError(f'{label}: Prefix frequency exceeds the Overall class frequency')
-        one = table.get(1, 0)
-        short = one + table.get(2, 0) + table.get(3, 0)
-        shares = {'flow_share': _share(n, total), 'mean': _share(packets, n),
-                  'single_packet_share': _share(one, n), 'le3_packet_share': _share(short, n)}
-        if any(not _number_matches(row[key], value) for key, value in shares.items()) or \
-                (int(row['single_packet_flows']), int(row['le3_packet_flows'])) != (one, short) or \
-                row['median'] != (median(table, n) if n else ''):
-            raise ValueError(f'{label}: class size statistics differ from saved frequencies')
-        result = ks_exact(overall[name], table) if n else None
-        if (not _number_matches(row['ks_distance'], result.value if result else None) or
-                (int(row['x_star']) if row['x_star'] else None) != (result.x_star if result else None)):
-            raise ValueError(f'{label}: class KS distance or x* disagrees with the saved statistics')
+        validate_class_stats(row, tables[name], overall[name], n, total, f'{bundle.method} {prefix} {name}')
         stats.append({'flows': browser_integer(n), 'share': row['flow_share'], 'mean': row['mean'],
                       'median': row['median'], 'single': row['single_packet_share'],
                       'short': row['le3_packet_share'], 'ks': row['ks_distance'],
-                      'x': browser_integer(result.x_star) if result else None})
+                      'x': browser_integer(int(row['x_star'])) if row['x_star'] else None})
     return stats, counts
 
 

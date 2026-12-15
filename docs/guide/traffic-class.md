@@ -449,3 +449,63 @@ KS 散布図の点と一覧表の行からも Prefix を選べる。重なった
 調整後 CDF は Python の正確な整数質量から描画用に正規化し、すべての support を保持する。
 `summary.json` に初期対象、出力ハッシュ、検証結果と入力 bundle の `selection_reuse` を保存する。
 CAIDA でも実際の Phase 2 bundle のパス3つを `--input` に指定して描画できる。
+
+### 同一通信クラス内のデータセット間比較
+
+`compare-class` は、保存済み Phase 2 の集計 bundle から、例えば通信量基準で選定した
+MAWI・CAIDA の各 Prefix と同じデータセットの Overall について、Web クラス内のフローサイズを比較する。
+各入力に `summary.json`、`class_frequencies.csv`、`class_size_stats.csv`、
+`composition_adjusted_ks.csv` が必要となる。最後の CSV は選定 Prefix と全クラスの合計件数の照合に使う。
+入力のハッシュと件数、データセットごとの来歴、クラス定義・サービス判定規則・選定基準・分析定義の一致を
+確認する。複数入力の場合はデータセット ID が互いに異なる bundle を指定する。
+ポート構成のバージョン欄がない初期の Phase 2 bundle は v2 として検証し、その扱いを manifest に記録する。
+
+以下の例は、通信量基準の保存済み bundle が研究室 PC のリポジトリの `results/` 以下にある場合を想定する。
+別の場所に保管している場合は `MAWI_BUNDLE` と `CAIDA_BUNDLE` に実際のディレクトリを指定する。
+パネルの順序と `--label` の対応は `--input` の順序に従う。ラベル省略時は bundle のデータセット ID を使う。
+
+```bash
+MAWI_BUNDLE=results/202604081400/traffic-class-size-agurim-ipv4-tcp-udp-v4
+CAIDA_BUNDLE=results/caida-20240718-1900-15m/traffic-class-size-agurim-ipv4-tcp-udp-v4
+
+uv run python -m mawi_global_analysis.traffic_class_size compare-class \
+  --input "$MAWI_BUNDLE" --label MAWI \
+  --input "$CAIDA_BUNDLE" --label CAIDA \
+  --traffic-class web --output results/class-comparison-web
+```
+
+単一データセットで DNS を比較し、クラス内のフロー数が 10 件以上の Prefix に絞り、CDF の
+横軸を 100 packets/flow まで表示する例。
+
+```bash
+uv run python -m mawi_global_analysis.traffic_class_size compare-class \
+  --input "$MAWI_BUNDLE" --label MAWI --traffic-class dns \
+  --min-class-flows 10 --x-max 100 --output results/class-comparison-dns-mawi
+```
+
+フロー数基準や Random /24 でも、同じ選定基準で集計した bundle を指定する。
+平均フローサイズの横軸は `--mean-log-x` で対数にできる。`--font` と `--font-file` は
+`render` と同じフォント指定を使う。PNG は既定 300 dpi で、`--dpi` に 300 以上を指定できる。
+出力先は親ディレクトリが存在する新規ディレクトリを指定する。
+
+CDF は各対象の指定クラス内で、サイズが x パケット以下の正確な累積度数を同じ対象の指定クラス内の
+総フロー数で割る。Overall と各 Prefix の CDF を右連続の階段線で個別に描き、表示範囲を指定した
+場合も全度数に基づく正規化と KS 距離を使う。Phase 2 の構成比調整後 CDF は、Prefix のクラス構成比を
+重みとして Overall の複数のクラス内 CDF を混合する。ここで表示する KS 距離は、同一クラス内で
+Overall と各 Prefix を比較した記述的な距離で、Phase 2 のクラス別統計から取得する。
+最大差位置を含む指定クラスの保存済み統計値を度数分布と照合する。Scan-like フローの追加除外は行わない。
+
+`--min-class-flows` の既定値は 1。空クラスの Prefix は描画と Prefix 群の要約から外し、
+未定義の統計値は比較 CSV で空欄にする。閾値を上げた場合に除外した非空 Prefix については、
+計算済みの統計値と除外理由を比較 CSV に残す。Overall に比較対象クラスのフローが存在しない場合は停止する。
+Prefix 群の四分位数は、描画対象の各 Prefix を等しい重みで扱い、順位に基づく線形補間で求める。
+割合の分子・分母も記録する。KS が 0 のときの最大差位置には Phase 2 と同じく最小の観測サイズを記録する。
+
+| 出力 | 内容 |
+| --- | --- |
+| `figures/web_class_cdf_comparison.{svg,png}` | 複数入力の横並び CDF。横軸・縦軸の表示範囲を共有し、各パネルに描画 Prefix 数を表示 |
+| `figures/web_class_cdf_mawi.{svg,png}`、`web_class_cdf_caida.{svg,png}` | データセットごとの CDF。通常はラベルまたはデータセット ID に応じたファイル名 |
+| `figures/web_class_{single_packet_ratio,ks_distance,mean_flow_size}.{svg,png}` | Prefix を各指標の降順に並べた横棒グラフ。同じ図内で横軸範囲を共有 |
+| `class_comparison.csv` | 全選定 Prefix と Overall のクラス統計値、描画対象フラグ、除外理由 |
+| `class_comparison_summary.csv` | データセット別の件数、Overall の統計値、描画対象 Prefix 群の指標と割合 |
+| `run_manifest.json` | 入力 bundle の来歴・CSV ハッシュ、分類規則、描画設定、除外 Prefix と理由、出力ハッシュ、コードの識別情報、実行日時 |

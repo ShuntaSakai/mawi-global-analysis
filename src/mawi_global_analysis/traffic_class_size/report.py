@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from hashlib import sha256
 from html import escape
 from itertools import accumulate
 import json
@@ -14,7 +15,7 @@ from mawi_global_analysis import service_port
 from mawi_global_analysis.flow_size_ks.analysis import OVERALL
 from mawi_global_analysis.flow_size_ks.figure import resolve_font
 from mawi_global_analysis.hashing import sha256_file
-from mawi_global_analysis.port_composition.analysis import V3_SCHEMA, _write_csv
+from mawi_global_analysis.port_composition.analysis import SCHEMA as COMPOSITION_V2_SCHEMA, V3_SCHEMA, _write_csv
 from mawi_global_analysis.traffic_class.analysis import _publish, _verified
 from mawi_global_analysis.traffic_class.figure import CATEGORICAL, class_colors, plt
 
@@ -35,6 +36,7 @@ QUARTILES = 'Linear interpolation at zero-based ranks (n - 1) × p for p = 0, 0.
 class Bundle:
     path: Path
     summary: dict
+    summary_sha256: str
     prefixes: dict
     classes: dict
 
@@ -45,6 +47,11 @@ class Bundle:
     @property
     def order(self):
         return self.summary['class_rule']['order']
+
+    @property
+    def port_composition_schema(self):
+        # Early traffic-class-size-v1 summaries were produced with v2 only.
+        return self.summary.get('port_composition_schema', COMPOSITION_V2_SCHEMA)
 
 
 def _checked_rows(path, summary, name, columns):
@@ -62,7 +69,8 @@ def _checked_rows(path, summary, name, columns):
 
 def _load(path):
     path = Path(path).expanduser().resolve()
-    summary = json.loads((path / 'summary.json').read_text(encoding='utf-8'))
+    content = (path / 'summary.json').read_bytes()
+    summary = json.loads(content.decode('utf-8'))
     if summary.get('schema_version') != SCHEMA:
         raise ValueError(f'{path}: expected {SCHEMA}')
     rule = saved_class_rule(summary['class_rule'])
@@ -78,11 +86,13 @@ def _load(path):
     if len(class_index) != len(classes) or class_index.keys() != {
             (prefix, name) for prefix in (OVERALL, *summary['selected_prefixes']) for name in rule.order}:
         raise ValueError(f'{path}: inconsistent class statistics coverage')
-    return Bundle(path, summary, {row['prefix']: row for row in prefixes}, class_index)
+    return Bundle(path, summary, sha256(content).hexdigest(), {row['prefix']: row for row in prefixes}, class_index)
 
 
-def _read_frequencies(bundle):
-    tables = {prefix: {name: {} for name in bundle.order} for prefix in (OVERALL, *bundle.prefixes)}
+def _read_frequencies(bundle, *, traffic_class=None):
+    """Validate every frequency row and retain the requested class tables."""
+    names = bundle.order if traffic_class is None else (traffic_class,)
+    tables = {prefix: {name: {} for name in names} for prefix in (OVERALL, *bundle.prefixes)}
     last_key = None
     prefix_rank = {prefix: rank for rank, prefix in enumerate((OVERALL, *bundle.prefixes))}
     class_rank = {name: rank for rank, name in enumerate(bundle.order)}
@@ -95,7 +105,8 @@ def _read_frequencies(bundle):
         if last_key is not None and key <= last_key:
             raise ValueError(f'{bundle.path}: duplicate or unordered class frequency {row}')
         last_key = key
-        tables[prefix][name][size] = count
+        if traffic_class is None or name == traffic_class:
+            tables[prefix][name][size] = count
     return tables
 
 
@@ -331,7 +342,7 @@ def render_report(paths, output, *, method=None, prefix=None, traffic_class=None
         manifest = {
             'schema_version': 'traffic-class-size-report-v1',
             'dataset_id': first[0], 'run_name': first[1], 'canonical_flows_sha256': first[3],
-            'inputs': {b.method: {'path': str(b.path), 'summary_sha256': sha256_file(b.path / 'summary.json'),
+            'inputs': {b.method: {'path': str(b.path), 'summary_sha256': b.summary_sha256,
                                   'selection_run': b.summary['provenance'].get('selection_run'),
                                   'selection_reuse': b.summary['provenance'].get('selection_reuse')}
                        for b in bundles},

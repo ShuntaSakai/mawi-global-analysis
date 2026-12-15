@@ -25,7 +25,17 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument('--traffic-class', help='class for the class CDF (default: most frequent in the Prefix)')
     render.add_argument('--font', help='font family for the SVG figures')
     render.add_argument('--font-file', help='installed or local font file for the SVG figures')
-    for command in (aggregate, render):
+    comparison = commands.add_parser('compare-class', help='compare within-class flow sizes across datasets')
+    comparison.add_argument('--input', type=Path, action='append', required=True, help='repeat per dataset')
+    comparison.add_argument('--traffic-class', required=True)
+    comparison.add_argument('--label', action='append', help='display name, one per input in the same order')
+    comparison.add_argument('--x-max', type=float, help='CDF display limit in packets per flow')
+    comparison.add_argument('--min-class-flows', type=int, default=1, help='minimum per Prefix (default: 1)')
+    comparison.add_argument('--mean-log-x', action='store_true', help='use a logarithmic axis for the mean plot')
+    comparison.add_argument('--dpi', type=int, default=300, help='PNG resolution (minimum and default: 300)')
+    comparison.add_argument('--font', help='font family for the figures')
+    comparison.add_argument('--font-file', help='installed or local font file for the figures')
+    for command in (aggregate, render, comparison):
         command.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     args = parser.parse_args(argv)
     try:
@@ -35,10 +45,15 @@ def main(argv: list[str] | None = None) -> int:
                               args.output, chunksize=args.chunksize,
                               use_saved_selection=args.use_saved_selection,
                               progress=lambda name, count: print(f'{name}: {count:,}', file=sys.stderr))
-        else:
+        elif args.command == 'render':
             from .report import render_report
             path = render_report(args.input, args.output, method=args.method, prefix=args.prefix,
                                  traffic_class=args.traffic_class, font=args.font, font_file=args.font_file)
+        else:
+            from .comparison import compare_class
+            path = compare_class(args.input, args.output, traffic_class=args.traffic_class, labels=args.label,
+                                 x_max=args.x_max, min_class_flows=args.min_class_flows, mean_log_x=args.mean_log_x,
+                                 dpi=args.dpi, font=args.font, font_file=args.font_file)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1
