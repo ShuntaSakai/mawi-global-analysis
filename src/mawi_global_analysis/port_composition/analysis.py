@@ -294,17 +294,24 @@ def resolve_runs(ks_bundle: dict[str, Any] | None, dataset_id: str, run_name: st
     return ks_bundle['run_name'], ks_bundle['selection_run']
 
 
-def _check_against_ks_bundle(ks_bundle: dict[str, Any], ks: AnalysisResult) -> None:
-    # Same names are not enough: the inputs must be the very same saved artifacts.
+def _check_against_ks_bundle(ks_bundle: dict[str, Any], ks: AnalysisResult, *,
+                             use_saved_selection: bool = False) -> dict[str, Any] | None:
+    """Validate KS inputs and return the live selection if its manifest changed."""
     old, now = ks_bundle['provenance'], ks.provenance
     for key in ('source_run_manifest_sha256', 'source_input_sha256'):
         if old.get(key) != now.get(key):
             raise ValueError(f'KS bundle {key} differs from the current run (run changed since KS?)')
     old_sel, now_sel = old.get('selection_run') or {}, now.get('selection_run') or {}
-    for key in ('manifest_sha256', 'prefixes_sha256'):
-        if old_sel.get(key) != now_sel.get(key):
-            raise ValueError(f'KS bundle selection_run.{key} differs from the current selection run')
+    changed_selection = None
+    if old_sel.get('manifest_sha256') != now_sel.get('manifest_sha256'):
+        if not (use_saved_selection and old_sel and now_sel):
+            raise ValueError('KS bundle selection_run.manifest_sha256 differs from the current selection run')
+        _check_changed_selection_manifest(ks_bundle, ks, now_sel)
+        changed_selection = now_sel
+    elif old_sel.get('prefixes_sha256') != now_sel.get('prefixes_sha256'):
+        raise ValueError('KS bundle selection_run.prefixes_sha256 differs from the current selection run')
     _check_ks_populations(ks_bundle, ks)
+    return changed_selection
 
 
 def _check_source_provenance(reference, other):
@@ -386,12 +393,29 @@ def _saved_selection_history(ks_bundle, composition_provenance=None):
     return historical
 
 
-def _record_selection_reuse(result, historical):
+def _check_changed_selection_manifest(bundle, result, current):
+    historical = _saved_selection_history(bundle)
+    if bundle['dataset_id'] != result.dataset_id or historical['run_name'] != current['run_name']:
+        raise ValueError('saved selection dataset or run name differs from the current selection run')
+    if current.get('membership_content_hash_verified') is not True:
+        raise ValueError('a changed selection manifest requires content hash verification')
+    for key in ('prefixes_sha256', 'flow_prefix_membership_sha256'):
+        if historical[key] != current.get(key):
+            raise ValueError(f'KS bundle selection_run.{key} differs from the current selection run')
+    if historical['selected_prefixes'] != current.get('selected_prefixes'):
+        raise ValueError('historical selected Prefixes differ from the current selection run')
+    if any(current.get(key) is not True for key in ('membership_flow_counts_match', 'membership_flow_ids_match')):
+        raise ValueError('a changed selection manifest requires successful current membership count and flow ID checks')
+    if historical['native_membership_rows'] != current.get('native_membership_rows'):
+        raise ValueError('historical native membership row count differs from the current selection run')
+
+
+def _record_selection_reuse(result, historical, *, current=None):
     native_rows = sum(item.population.flow_count for item in result.prefixes)
     if native_rows != historical['native_membership_rows']:
         raise ValueError(f'recomputed native membership row count ({native_rows}) differs from saved KS')
     result.provenance['selection_run'] = historical
-    result.provenance['selection_reuse'] = {
+    reuse = {
         'prefix_source': 'saved_flow_size_ks_bundle',
         'original_manifest_missing': True,
         'native_membership_rows_recomputed': native_rows,
@@ -400,6 +424,19 @@ def _record_selection_reuse(result, historical):
         'original_membership_content_hash_verified': False,
         'original_membership_flow_ids_compared': False,
     }
+    if current is not None:
+        reuse.update(
+            reason='selection_manifest_sha256_mismatch_with_identical_ledgers',
+            prefix_source='current_selection_run',
+            original_manifest_missing=False,
+            saved_manifest_sha256=historical['manifest_sha256'],
+            current_manifest_sha256=current['manifest_sha256'],
+            prefixes_sha256_match=True,
+            flow_prefix_membership_sha256_match=True,
+            original_membership_content_hash_verified=True,
+            original_membership_flow_ids_compared=True,
+        )
+    result.provenance['selection_reuse'] = reuse
 
 
 def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_method: str,
@@ -467,10 +504,12 @@ def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_meth
     if bundle is not None:
         if historical is not None:
             _record_selection_reuse(ks, historical)
-        _check_against_ks_bundle(bundle, ks)
-        if lookup is not None or historical is not None:
+        changed_selection = _check_against_ks_bundle(bundle, ks, use_saved_selection=use_saved_selection)
+        if lookup is not None or historical is not None or changed_selection is not None:
             _check_source_provenance(bundle['provenance'], ks.provenance)
             _check_ks_distributions(bundle, ks)
+        if changed_selection is not None:
+            _record_selection_reuse(ks, bundle['provenance']['selection_run'], current=changed_selection)
     return CompositionResult(dataset_id, run_name, selection_run, selection_method, aggregator.overall,
                              aggregator.prefixes, ks, rule, rule_record, bundle, dict(aggregator.audit),
                              class_record, comparison)
@@ -619,6 +658,10 @@ def run_bundle(root: Path, dataset_id: str, run_name: str | None, output_dir: Pa
                            (summary_row(result, prefix, table) for prefix, table in tables))
         files['prefix_summary.csv'] = {'sha256': sha256_file(work / 'prefix_summary.csv'), 'row_count': count}
         ks = result.ks
+        reuse = ks.provenance.get('selection_reuse')
+        input_hashes_match = True
+        if reuse is not None:
+            input_hashes_match = None if reuse['original_manifest_missing'] else False
         summary = {
             'schema_version': V3_SCHEMA if improved else SCHEMA,
             'created_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
@@ -651,7 +694,7 @@ def run_bundle(root: Path, dataset_id: str, run_name: str | None, output_dir: Pa
                     key: result.ks_bundle[key] for key in
                     ('path', 'summary_sha256', 'prefix_stats_sha256', 'run_name', 'selection_run')}
                 | {'totals_match': True, 'run_and_selection_match': True,
-                   'input_hashes_match': None if ks.provenance.get('selection_reuse') else True},
+                   'input_hashes_match': input_hashes_match},
             },
             'audit': {**ks.audit, **result.audit},
             'provenance': ks.provenance,

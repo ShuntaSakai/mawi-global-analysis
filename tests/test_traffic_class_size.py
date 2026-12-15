@@ -540,19 +540,86 @@ def test_saved_selection_rejects_inconsistent_evidence(tmp_path, capsys, change,
     assert not output.exists()
 
 
-@pytest.mark.parametrize(('file', 'message'), [
-    ('run_manifest.json', 'selection_run.manifest_sha256 differs'),
-    ('prefixes.csv', 'selection run prefixes: sha256 mismatch'),
-    ('flow_prefix_membership.csv', 'selection run flow_prefix_membership: sha256 mismatch'),
-])
-def test_saved_selection_flag_cannot_bypass_existing_run_checks(tmp_path, capsys, file, message):
+def port_aggregate(inputs, output, *options):
+    root, ks, _, _ = inputs
+    return port_main(['aggregate', '--root', str(root), '--dataset', 'fixture', '--selection-method', 'flow_count',
+                      '--ks-bundle', str(ks), '--class-rule', str(ROOT / 'configs/traffic-classes.yaml'),
+                      '--output', str(output), *options])
+
+
+def test_changed_selection_manifest_reuses_verified_ledgers(tmp_path, capsys):
+    inputs = build_inputs(tmp_path, 'fixture', 'flow_count', selection_run='flow-count-fixture',
+                          with_content_hash=False)
+    root, ks, _, _ = inputs
+    direct_port, direct_sizes = tmp_path / 'direct-port', tmp_path / 'direct-sizes'
+    assert port_aggregate(inputs, direct_port) == 0
+    direct_classes = tc.export(tc.classify(direct_port, ks), tmp_path / 'direct-classes')
+    assert aggregate((root, ks, direct_port, direct_classes), direct_sizes) == 0
+
+    selection_dir = root / 'results/fixture/flow-count-fixture'
+    manifest = selection_dir / 'run_manifest.json'
+    old_sha256 = sha256_file(manifest)
+    manifest.write_text(manifest.read_text() + '\n')
+    current_sha256 = sha256_file(manifest)
+    immutable = {path: sha256_file(path) for path in (*selection_dir.iterdir(), *ks.iterdir())}
+    reused_port, reused_sizes = tmp_path / 'reused-port', tmp_path / 'reused-sizes'
+    assert port_aggregate(inputs, reused_port) == 1
+    assert 'selection_run.manifest_sha256 differs' in capsys.readouterr().err
+    assert port_aggregate(inputs, reused_port, '--use-saved-selection', '--skip-content-hash') == 1
+    assert 'requires content hash verification' in capsys.readouterr().err
+    assert not reused_port.exists()
+    assert port_aggregate(inputs, reused_port, '--use-saved-selection') == 0
+    reused_classes = tc.export(tc.classify(reused_port, ks), tmp_path / 'reused-classes')
+    reused_inputs = root, ks, reused_port, reused_classes
+    assert aggregate(reused_inputs, reused_sizes) == 1
+    assert 'selection_run.manifest_sha256 differs' in capsys.readouterr().err
+    assert not reused_sizes.exists()
+    assert aggregate(reused_inputs, reused_sizes, '--use-saved-selection', '--chunksize', '2') == 0
+
+    for direct, reused in ((direct_port, reused_port), (direct_sizes, reused_sizes)):
+        original = json.loads((direct / 'summary.json').read_text())
+        result = json.loads((reused / 'summary.json').read_text())
+        assert result['provenance']['selection_run'] == original['provenance']['selection_run']
+        reuse = result['provenance']['selection_reuse']
+        assert reuse['reason'] == 'selection_manifest_sha256_mismatch_with_identical_ledgers'
+        assert reuse['original_manifest_missing'] is False
+        assert reuse['saved_manifest_sha256'] == old_sha256
+        assert reuse['current_manifest_sha256'] == current_sha256
+        assert reuse['prefixes_sha256_match'] and reuse['flow_prefix_membership_sha256_match']
+        assert reuse['original_membership_content_hash_verified'] and reuse['original_membership_flow_ids_compared']
+        for name in result['files']:
+            assert (reused / name).read_bytes() == (direct / name).read_bytes()
+    port_summary = json.loads((reused_port / 'summary.json').read_text())
+    assert port_summary['ks_consistency']['ks_bundle']['input_hashes_match'] is False
+    assert immutable == {path: sha256_file(path) for path in immutable}
+    report = tmp_path / 'reused-report'
+    assert main(['render', '--input', str(reused_sizes), '--output', str(report)]) == 0
+    assert dashboard_data(report)['methods'][0]['selectionReuse'] == reuse
+
+
+@pytest.mark.parametrize('ledger', ['prefixes', 'flow_prefix_membership'])
+@pytest.mark.parametrize('update_manifest', [False, True])
+def test_saved_selection_flag_rejects_changed_ledgers(tmp_path, capsys, ledger, update_manifest):
     inputs = build_inputs(tmp_path, 'fixture', selection_run='flow-count-fixture')
-    artifact = inputs[0] / 'results/fixture/flow-count-fixture' / file
+    selection = inputs[0] / 'results/fixture/flow-count-fixture'
+    artifact = selection / f'{ledger}.csv'
+    # Change the file bytes while retaining the same populations and order.
     artifact.write_text(artifact.read_text() + '\n')
-    output = tmp_path / 'rejected'
-    assert aggregate(inputs, output, '--use-saved-selection') == 1
+    if update_manifest:
+        manifest = selection / 'run_manifest.json'
+        data = json.loads(manifest.read_text())
+        data['artifacts'][ledger]['sha256'] = sha256_file(artifact)
+        manifest.write_text(json.dumps(data))
+        message = f'selection_run.{ledger}_sha256 differs'
+    else:
+        message = f'selection run {ledger}: sha256 mismatch'
+
+    port_output, size_output = tmp_path / 'rejected-port', tmp_path / 'rejected-sizes'
+    assert port_aggregate(inputs, port_output, '--use-saved-selection') == 1
     assert message in capsys.readouterr().err
-    assert not output.exists()
+    assert aggregate(inputs, size_output, '--use-saved-selection') == 1
+    assert message in capsys.readouterr().err
+    assert not port_output.exists() and not size_output.exists()
 
 
 @pytest.mark.parametrize('dangling_path', ['manifest', 'selection_directory'])

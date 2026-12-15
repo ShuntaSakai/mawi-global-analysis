@@ -252,7 +252,11 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
                          extra_columns=EXTRA_COLUMNS, on_chunk=aggregator, progress=progress,
                          saved_selection_prefixes=tuple(prefixes[1:]) if historical_selection is not None else None)
         if historical_selection is None:
-            _check_against_ks_bundle(ks_input, ks)
+            changed_selection = _check_against_ks_bundle(ks_input, ks, use_saved_selection=use_saved_selection)
+            if changed_selection is not None:
+                # The live ledgers have been checked against KS. Keep the saved
+                # selection identity used by the Phase 1 input bundles.
+                _record_selection_reuse(ks, old_provenance['selection_run'], current=changed_selection)
             _check_provenance(old_provenance, ks.provenance)
         else:
             _check_source_provenance(old_provenance, ks.provenance)

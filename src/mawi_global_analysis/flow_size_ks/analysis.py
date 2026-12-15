@@ -200,7 +200,8 @@ def _native_prefixes(values: Iterable[str]) -> list[str]:
 
 def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int,
                         verify_content_hashes: bool) -> tuple[list[str], dict[str, tuple[int, int]],
-                                                              dict[str, Any], dict[str, Path]]:
+                                                              dict[str, Any], dict[str, Path],
+                                                              dict[str, tuple[int, int]]]:
     """Read only the selected native prefixes (and their native edges) of another run.
 
     The run's flow cache is not inspected, so a selection made on an older flow
@@ -209,13 +210,17 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
     """
     manifest_path = _selection_manifest_path(root, dataset_id, run_name)
     try:
-        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        manifest_before = _file_state({'selection_run_manifest': manifest_path})
+        manifest_bytes = manifest_path.read_bytes()
+        manifest = json.loads(manifest_bytes.decode('utf-8'))
     except (OSError, ValueError) as error:
         raise ValueError(f'selection run manifest unreadable: {manifest_path}: {error}') from error
     if not isinstance(manifest, dict) or manifest.get('status') != 'success':
         raise ValueError(f'selection run status must be success: {manifest_path}')
     if manifest.get('dataset_id') != dataset_id:
         raise ValueError(f'selection run dataset mismatch: {manifest.get("dataset_id")} != {dataset_id}')
+    if manifest.get('run_name', run_name) != run_name:
+        raise ValueError(f'selection run name mismatch: {manifest["run_name"]} != {run_name}')
     artifacts = manifest.get('artifacts')
     paths, recorded = {'selection_run_manifest': manifest_path}, {}
     for key in ('prefixes', 'flow_prefix_membership'):
@@ -226,7 +231,11 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
         path = Path(entry['path'])
         paths[f'selection_{key}'] = path if path.is_absolute() else root / path
         recorded[key] = entry['sha256']
-        if (key == 'prefixes' or verify_content_hashes) and sha256_file(paths[f'selection_{key}']) != entry['sha256']:
+    before = _file_state(paths)
+    if before['selection_run_manifest'] != manifest_before['selection_run_manifest']:
+        raise ValueError('a selection run artifact changed during analysis; rerun on a stable run')
+    for key, digest in recorded.items():
+        if (key == 'prefixes' or verify_content_hashes) and sha256_file(paths[f'selection_{key}']) != digest:
             raise ValueError(f'selection run {key}: sha256 mismatch: {paths[f"selection_{key}"]}')
 
     ledger = pd.read_csv(paths['selection_prefixes'], dtype=str, keep_default_na=False)
@@ -252,7 +261,7 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
     provenance = {
         'run_name': run_name,
         'manifest': str(manifest_path.relative_to(root) if manifest_path.is_relative_to(root) else manifest_path),
-        'manifest_sha256': sha256_file(manifest_path),
+        'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
         'schema_version': manifest.get('schema_version'),
         'selection': manifest.get('selection'),
         'prefixes_sha256': recorded['prefixes'],
@@ -261,7 +270,7 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
         'native_membership_rows': native_rows,
         'selected_prefixes': selected,
     }
-    return selected, {k: (c, f) for k, (c, f) in saved.items()}, provenance, paths
+    return selected, {k: (c, f) for k, (c, f) in saved.items()}, provenance, paths, before
 
 
 def _git_identity(repository: Path) -> dict[str, Any]:
@@ -348,10 +357,9 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
     elif selection_run is None:
         selected = list(info.selected_prefixes)
     else:
-        selected, selection_saved, selection, selection_paths = _selection_from_run(
+        selected, selection_saved, selection, selection_paths, selection_before = _selection_from_run(
             root, dataset_id, selection_run, chunksize=chunksize,
             verify_content_hashes=verify_content_hashes)
-        selection_before = _file_state(selection_paths)
     if not selected:
         raise ValueError('selected native prefix is empty; check the run ledger')
     networks = [ipaddress.ip_network(prefix) for prefix in selected]

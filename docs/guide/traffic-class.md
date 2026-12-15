@@ -294,8 +294,8 @@ FONT_ARGS=(--font-file "$HOME/fonts/HaranoAjiGothic-Regular.otf")
 ```
 
 どちらのPCでも、使用するフォントに合わせて `FONT_ARGS=(--font-file "/path/to/japanese-font.otf")` を指定できる。
-別選定のmanifestがある場合は既存の照合を使う。欠けている場合は、既存KSに必要な所属照合の証拠があるときだけ
-`--use-saved-selection` で集計を続ける。
+別選定のmanifestが欠損またはハッシュ不一致の場合は、[保存済み選定を使う条件](#保存済み選定の再利用)を
+満たすときだけ `--use-saved-selection` で集計を続ける。
 
 ```bash
 (
@@ -352,7 +352,7 @@ IPv4 TCP/UDP の全フロー。サイズは `packet_count`。各 native Prefix �
 数え、同じ Prefix 内の両端は1件、別々の Prefix に属するフローはそれぞれ1件となる。
 
 以下は3つの選定方法を新規集計する例。フロー数基準の manifest が欠けていて、他の方法の出力が既にある
-場合は、[フロー数基準だけを再開するコマンド](#元の選定-run-の-manifest-がない場合)を使う。
+場合は、[フロー数基準だけを再開するコマンド](#保存済み選定の再利用)を使う。
 
 ```bash
 R=results/202604081400
@@ -385,14 +385,20 @@ CAIDA でも同じ CLI を使う。`R` を対象データセットの `results` 
 dataset、canonical run と選定 run は保存済みの bundle から取得する。絶対パスを含む manifest は、
 記録先に保存済み入力がある研究室 PC で実行する。
 
-### 元の選定 run の manifest がない場合
+### 保存済み選定の再利用
 
-`--use-saved-selection` を指定すると、別の選定 run の `run_manifest.json` がない場合に限り、
-保存済み KS bundle の native Prefix 一覧を使う。manifest がある場合は従来どおり直接照合する。
-KS の記録で所属ファイルのハッシュ・Prefix ごとの所属件数・flow_id 指紋がすべて一致していることを前提とする。
-今回の集計では canonical CSV から所属を再計算し、各 Prefix の集計値・度数・KS と native 所属総件数を照合する。
-過去の記録は `provenance.selection_run` に、今回の経路と照合結果は `provenance.selection_reuse` に記録する。
-元の所属ファイルと flow_id 指紋との直接照合は今回の検証に含まれない。
+両方の aggregate で、`--use-saved-selection` の適用には所属ファイルのハッシュ・Prefix ごとの所属件数・
+flow_id 指紋の過去の照合成功が必要となる。canonical CSV から所属を再計算し、各 Prefix の
+集計値・度数・KS と native 所属総件数を照合する。
+
+- 別の選定 run の `run_manifest.json` が欠損している場合は、保存済み KS の native Prefix 一覧を使う。
+  来歴には所属台帳と flow_id 指紋の直接照合を行えなかったことを記録する。
+- manifest が存在してハッシュが異なる場合は、現在の manifest に従って両台帳を読み込む。
+  Prefix 台帳と所属台帳の実ファイルの SHA-256 が保存済み KS と一致し、選定順序と再計算した
+  所属件数・flow_id 指紋の照合にも成功すれば続行できる。
+
+過去の記録は `provenance.selection_run` に、適用理由と照合結果は `provenance.selection_reuse` に保存する。
+manifest のハッシュ不一致を許容したときは、旧・現行の両 SHA-256 も記録する。
 
 ```bash
 R=results/202604081400

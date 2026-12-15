@@ -29,9 +29,12 @@
 
 規則と表の全文・SHA-256、プロトコル別の優先ポートを `summary.json` に保存する。
 `--ks-bundle` を指定した場合、保存済みの全度数と元のKS統計も照合する。
-`--use-saved-selection` は別の選定runのmanifestがないときに限り、過去に所属のハッシュ・件数・
-flow_id指紋の照合に成功した保存済みKSからPrefixを取得する。現在のCSVから所属を再計算し、
-所属件数と全度数・KS統計を照合する。元の所属ファイルを直接照合できないことは来歴に記録する。
+`--use-saved-selection` は、過去に所属のハッシュ・件数・flow_id指紋の照合に成功した保存済みKSを使う。
+別の選定runのmanifestが欠損している場合は保存済みKSからPrefixを取得し、canonical CSVから
+再計算した所属件数と全度数・KS統計を照合する。
+manifestが存在してハッシュが異なる場合は、現在のmanifestを検証し、Prefix台帳と所属台帳の
+実ファイルのSHA-256、選定順序、再計算した所属件数とflow_id指紋の一致を確認した場合に限り再利用できる。
+この経路では `--skip-content-hash` を使えない。両manifestのSHA-256と照合結果を来歴に記録する。
 
 v3の `composition.csv` には `class_only`、`basis_class_match_flows`、`basis_same_class_flows` が
 加わる。任意の `flow_detail.csv.gz` にも `class_only` が入る。旧規則は `--class-rule` を省略して実行する。
@@ -75,8 +78,8 @@ v3の `composition.csv` には `class_only`、`basis_class_match_flows`、`basis
 KSの出力（`--ks-bundle`）を指定して実行する。KSの `summary.json` から、KSを計算したときの
 `--run` と `--selection-run` を読み取って同じものを使い、全Prefix・Overallのフロー数・パケット数・
 バイト数をKSの出力と照合する。KSの `provenance` にある入力runのmanifestと入力PCAPのSHA-256、
-選定runのmanifestと `prefixes.csv` のSHA-256も現在の値と照合する（どれか一致しなければ停止）。`--run` / `--selection-run` を明示した場合、
-KSの出力と違えば停止する。
+選定runのmanifestと `prefixes.csv` のSHA-256も現在の値と照合する。既定では一致しなければ停止する。
+`--run` / `--selection-run` を明示した場合は、KSの出力と違えば停止する。
 
 ```bash
 DATASET=202604081400

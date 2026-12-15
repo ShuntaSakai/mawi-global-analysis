@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--traffic-class', type=Path, required=True, help='traffic-class-v1 bundle')
     aggregate.add_argument('--chunksize', type=int, default=500_000)
     aggregate.add_argument('--use-saved-selection', action='store_true',
-                           help='reuse verified KS Prefixes only if the separate selection manifest is absent')
+                           help='allow a missing selection manifest or verify identical ledgers if its hash changed')
     render = commands.add_parser('render', help='compare saved Phase 2 bundles from a common source run')
     render.add_argument('--input', type=Path, action='append', required=True, help='repeat per selection method')
     render.add_argument('--method', help='selection_method for the two CDFs (default: first input containing Prefix)')

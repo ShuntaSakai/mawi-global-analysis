@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--skip-content-hash', action='store_true',
                            help='skip sha256 of large input CSVs (row counts and membership are still checked)')
     aggregate.add_argument('--use-saved-selection', action='store_true',
-                           help='reuse verified KS Prefixes only if the separate selection manifest is absent')
+                           help='allow a missing selection manifest or verify identical ledgers if its hash changed')
     args = parser.parse_args(argv)
     try:
         from .analysis import run_bundle
