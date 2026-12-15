@@ -26,21 +26,29 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--selection-method', required=True,
                            help='label written to every row, e.g. volume, flow_count, random24')
     aggregate.add_argument('--rule', type=Path, default=None,
-                           help='service-port rule YAML (default configs/port-composition.yaml)')
+                           help='legacy service-port rule YAML (default configs/port-composition.yaml)')
+    aggregate.add_argument('--class-rule', type=Path,
+                           help='traffic class table to bind to the improved v3 service-port rule')
+    aggregate.add_argument('--compare-legacy', type=Path,
+                           help='matching v2 composition to verify the Overall B to C comparison')
     aggregate.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     aggregate.add_argument('--flow-detail', action='store_true',
                            help='also write per-member-flow flow_detail.csv.gz (large)')
     aggregate.add_argument('--chunksize', type=int, default=500_000)
     aggregate.add_argument('--skip-content-hash', action='store_true',
                            help='skip sha256 of large input CSVs (row counts and membership are still checked)')
+    aggregate.add_argument('--use-saved-selection', action='store_true',
+                           help='reuse verified KS Prefixes only if the separate selection manifest is absent')
     args = parser.parse_args(argv)
     try:
         from .analysis import run_bundle
         path, result = run_bundle(
             args.root, args.dataset, args.run, args.output, selection_method=args.selection_method,
             selection_run=args.selection_run, rule_path=args.rule, ks_bundle=args.ks_bundle,
+            class_rule_path=args.class_rule, compare_legacy=args.compare_legacy,
             flow_detail=args.flow_detail, chunksize=args.chunksize,
-            verify_content_hashes=not args.skip_content_hash, progress=_progress)
+            verify_content_hashes=not args.skip_content_hash,
+            use_saved_selection=args.use_saved_selection, progress=_progress)
         print(f'wrote {path} (run {result.run_name}, selection run {result.selection_run or "-"}, '
               f'{len(result.prefixes)} prefixes, Overall {result.ks.overall.flow_count:,} flows)')
     except (OSError, ValueError, RuntimeError) as error:

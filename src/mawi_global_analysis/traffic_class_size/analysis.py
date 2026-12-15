@@ -5,10 +5,8 @@ import csv
 from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
-from itertools import chain
 import json
 from pathlib import Path
-import re
 
 import numpy as np
 from yaml import YAMLError
@@ -21,8 +19,8 @@ from mawi_global_analysis.flow_size_ks.analysis import (
 from mawi_global_analysis.flow_size_ks.metrics import ks_exact
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.port_composition.analysis import (
-    EXTRA_COLUMNS, PROTOCOL_NAMES, _check_against_ks_bundle, _check_ks_populations, _write_csv,
-    classify_batch_service_ports, read_ks_bundle,
+    EXTRA_COLUMNS, V3_SCHEMA, _check_against_ks_bundle, _check_ks_populations, _check_source_provenance,
+    _record_selection_reuse, _saved_selection_history, _write_csv, classify_batch_service_ports, read_ks_bundle,
 )
 from mawi_global_analysis.traffic_class import analysis as classes
 
@@ -55,46 +53,12 @@ def saved_class_rule(record):
     return rule
 
 
-def _check_source_provenance(reference, other):
-    for key in ('source_run_manifest_sha256', 'source_input_sha256', 'source_config_hash'):
-        if not reference.get(key) or reference[key] != other.get(key):
-            raise ValueError(f'input provenance mismatch: {key}')
-    artifact_keys = ('recorded_sha256', 'row_count')
-    for name in ('flows', 'prefixes', 'flow_prefix_membership'):
-        left, right = (s['source_artifacts'][name] for s in (reference, other))
-        if any(left[key] != right[key] for key in artifact_keys):
-            raise ValueError(f'input provenance mismatch: {name}')
-    if reference['source_artifacts']['flows']['recorded_sha256'] is None:
-        left, right = (s['source_file_state']['flows'] for s in (reference, other))
-        if left != right:
-            raise ValueError('legacy canonical flows size or mtime differs from saved KS provenance')
-
-
 def _check_provenance(reference, other):
     _check_source_provenance(reference, other)
     left, right = (s.get('selection_run') or {} for s in (reference, other))
     for key in ('run_name', 'manifest_sha256', 'prefixes_sha256', 'flow_prefix_membership_sha256'):
         if left.get(key) != right.get(key):
             raise ValueError(f'input provenance mismatch: selection_run.{key}')
-
-
-def _saved_selection_history(ks_bundle, composition_provenance):
-    historical = ks_bundle['provenance']['selection_run']
-    composition = composition_provenance['selection_run']
-    prefixes = ks_bundle['selected_prefixes']
-    if historical.get('selected_prefixes') != prefixes or composition.get('selected_prefixes') != prefixes:
-        raise ValueError('historical selected Prefixes differ from the saved KS bundle')
-    checks = ('membership_content_hash_verified', 'membership_flow_counts_match', 'membership_flow_ids_match')
-    if any(historical.get(key) is not True for key in checks):
-        raise ValueError('saved selection requires successful historical membership verification')
-    for key in ('manifest_sha256', 'prefixes_sha256', 'flow_prefix_membership_sha256'):
-        digest = historical.get(key)
-        if not isinstance(digest, str) or not re.fullmatch(r'[0-9a-f]{64}', digest):
-            raise ValueError(f'saved selection is missing a valid historical {key}')
-    count = historical.get('native_membership_rows')
-    if type(count) is not int or count < 0 or composition.get('native_membership_rows') != count:
-        raise ValueError('historical native membership row count is missing or inconsistent')
-    return historical
 
 
 def read_rows(path, columns):
@@ -121,22 +85,15 @@ def _expected_frequencies(path, prefixes, expected_rows):
 
 
 class _ClassAggregator:
-    def __init__(self, prefixes, rule, port_rule):
+    def __init__(self, prefixes, rule, port_rule, improved):
         self.tables = {prefix: {name: Population() for name in rule.order} for prefix in prefixes}
         self.port_rule = port_rule
-        # The bounded (protocol, service port) space lets classification run as
-        # an indexed lookup without Python calls per flow or per selected edge.
-        class_index = {name: index for index, name in enumerate(rule.order)}
-        self.labels = np.array([
-            [class_index[rule.classify(PROTOCOL_NAMES[number], port)]
-             for port in chain(range(service_port.MAX_PORT + 1), (None,))]
-            for number in (6, 17)
-        ])
+        self.lookup = rule.port_lookup()
+        self.improved = improved
 
     def __call__(self, batch: FlowBatch) -> None:
-        ports = classify_batch_service_ports(batch, self.port_rule)
-        # NO_PORT == -1 indexes the last (None) entry. Port 0 indexes the first.
-        labels = self.labels[(ports.protocol == 17).astype(np.intp), ports.service]
+        ports = classify_batch_service_ports(batch, self.port_rule, self.lookup if self.improved else None)
+        labels = self.lookup.class_ids(ports.protocol, ports.service, ports.class_only)
         # Group once per class, then intersect its indices with the native OR
         # masks. This avoids scanning all rows once per (prefix, class) pair.
         for label, name in enumerate(self.tables[OVERALL]):
@@ -258,9 +215,15 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
         _check_provenance(ks_input['provenance'], cs['provenance'])
 
         rule = saved_class_rule(ts['class_rule'])
-        port_rule = saved_rule(cs['service_port_rule'], service_port.parse_rule, 'service port')
-        if cs['service_port_rule']['rule'] != port_rule.as_dict():
-            raise ValueError('parsed service port rule differs from its summary metadata')
+        improved = cs['schema_version'] == V3_SCHEMA
+        if improved:
+            if ts['class_rule']['sha256'] != cs['class_rule']['sha256']:
+                raise ValueError('Phase 1 class table differs from the table bound to the v3 composition')
+            port_rule = service_port.V3_RULE
+        else:
+            port_rule = saved_rule(cs['service_port_rule'], service_port.parse_rule, 'service port')
+            if cs['service_port_rule']['rule'] != port_rule.as_dict():
+                raise ValueError('parsed service port rule differs from its summary metadata')
         prefixes = [OVERALL, *ks_input['selected_prefixes']]
         ks_path = Path(ks_input['path'])
         ks_summary = json.loads((ks_path / 'summary.json').read_text(encoding='utf-8'))
@@ -269,7 +232,7 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
         prefix_rows = [row['prefix'] for row in read_rows(ks_path / 'prefix_stats.csv', STATS_COLUMNS)]
         if prefix_rows != prefixes[1:] or len(prefix_rows) != ks_summary['files']['prefix_stats.csv']['row_count']:
             raise ValueError('KS prefix_stats.csv does not match the selected Prefixes')
-        aggregator = _ClassAggregator(prefixes, rule, port_rule)
+        aggregator = _ClassAggregator(prefixes, rule, port_rule, improved)
         dataset, run, selection, method = (ts[key] for key in fields[:4])
         root_path = Path(root).expanduser().resolve()
         historical_selection = None
@@ -294,19 +257,7 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
         else:
             _check_source_provenance(old_provenance, ks.provenance)
             _check_ks_populations(ks_input, ks)
-            native_rows = sum(item.population.flow_count for item in ks.prefixes)
-            if native_rows != historical_selection['native_membership_rows']:
-                raise ValueError(f'recomputed native membership row count ({native_rows}) differs from saved KS')
-            ks.provenance['selection_run'] = historical_selection
-            ks.provenance['selection_reuse'] = {
-                'prefix_source': 'saved_flow_size_ks_bundle',
-                'original_manifest_missing': True,
-                'native_membership_rows_recomputed': native_rows,
-                'native_membership_rows_match_saved_ks': True,
-                'per_prefix_flow_counts_match_saved_ks': True,
-                'original_membership_content_hash_verified': False,
-                'original_membership_flow_ids_compared': False,
-            }
+            _record_selection_reuse(ks, historical_selection)
         ids = dataset, run, selection, method
         tables = aggregator.tables
         _validate_populations(ids, tables, ks, expected, tc['classes'])
@@ -337,6 +288,7 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
             **{key: ts[key] for key in fields},
             'provenance': ks.provenance, 'canonical_flows_sha256': flow_sha256,
             'inputs': inputs, 'class_rule': ts['class_rule'], 'service_port_rule': cs['service_port_rule'],
+            'port_composition_schema': cs['schema_version'],
             'definitions': {
                 'flows': 'Every saved canonical bidirectional IPv4 TCP/UDP flow in Overall exactly once.',
                 'membership': 'Native Prefix, IPv4 src_ip OR dst_ip. Both endpoints in one Prefix count once. '

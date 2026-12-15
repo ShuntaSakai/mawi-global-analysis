@@ -1,0 +1,13 @@
+# First applicable rule wins, using only the canonical endpoints, observed
+# plain TCP SYN receiver and named classes in the bound traffic-class table.
+service_port:
+  order:
+    - equal          # identical endpoint ports
+    - syn_receiver   # TCP: destination of an observed SYN=1, ACK=0
+    - preferred      # both ports >=1024, exactly one named port
+    - tier           # endpoint in the lower tier
+    - class_match    # exactly one named port, including Well-known
+    - same_class     # matching named class, blank service port and no endpoint role
+    - undetermined   # blank service port and no endpoint role
+  preferred_ports: named_ports_at_or_above_1024_per_protocol
+  tiers: [[0, 1023], [1024, 49151], [49152, 65535]]

@@ -114,7 +114,8 @@
     targetRows = data.targets[next].map(([key, ...values]) => {
       const [protocol, port, cls, registration] = data.ports[key];
       const counts = values.map(BigInt);
-      const row = {protocol, port, cls, registration: registrations[registration], counts};
+      const classOnly = port === null && data.classes[cls] !== 'undetermined';
+      const row = {protocol, port, cls, classOnly, registration: registrations[registration], counts};
       classRows[cls].push(row);
       counts.forEach((value, i) => {
         totals[cls][i] += value;
@@ -143,14 +144,15 @@
 
   function table(parent, entries, column, query, ranking = false) {
     const rows = query.length ? entries.filter(({row}) =>
-      matches([row.protocol, row.port ?? '判定不能', ...row.registration.names], query)) : entries;
+      matches([row.protocol, row.port ?? (row.classOnly ? 'クラスのみ' : '判定不能'),
+        ...row.registration.names], query)) : entries;
     const headings = ['順位', 'Protocol', 'Service port', 'IANA登録サービス名',
       ...(ranking ? ['通信クラス'] : ['IANAサービス説明', 'ポート区分', '割当状況']),
       'フロー数', 'パケット数', 'バイト数', ...(ranking ? [] : ['クラス内割合']), '対象全体割合'];
     pagedTable(parent, rows, headings, ({row, rank}, cell) => {
       cell(rank);
       cell(row.protocol.toUpperCase(), 'text');
-      cell(row.port ?? '—');
+      cell(row.port ?? (row.classOnly ? 'クラスのみ' : '—'));
       const {tier, status, names, descriptions} = row.registration;
       cell(names.join('\n') || '—', 'text');
       if (ranking) {
@@ -158,7 +160,7 @@
       } else {
         cell(descriptions.join('\n') || '—', 'text');
         cell(tierLabels[tier], 'text');
-        cell(statusLabels[status], 'text');
+        cell(row.classOnly ? '—' : statusLabels[status], 'text');
       }
       for (const count of row.counts) cell(count.toLocaleString('ja-JP'));
       if (!ranking) cell(percentLabel(row.counts[column], totals[row.cls][column]));
@@ -343,7 +345,8 @@
     for (const {row, rank} of ranked(rows, column)) {
       const {tier, status, names, descriptions} = row.registration;
       const cells = [data.dataset, selection, prefixName, metricNames[column], rank, data.classes[row.cls],
-        row.protocol, row.port, names.join('\n'), descriptions.join('\n'), tier, status,
+        row.protocol, row.port, names.join('\n'), descriptions.join('\n'),
+        row.classOnly ? '' : tier, row.classOnly ? '' : status,
         ...row.counts, percent(row.counts[column], totals[row.cls][column], 6),
         percent(row.counts[column], targetCounts[column], 6)];
       lines.push(cells.map(csvCell).join(',') + '\r\n');

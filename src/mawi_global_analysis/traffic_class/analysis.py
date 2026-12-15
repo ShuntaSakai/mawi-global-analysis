@@ -1,12 +1,12 @@
 """Traffic classes per native prefix from a port-composition bundle.
 
-Reads only a ``port-composition-v2`` bundle and the flow-size KS bundle it was
+Reads a ``port-composition-v2`` or ``port-composition-v3`` bundle and the flow-size KS bundle it was
 matched against (both hash-verified). Never reads flows or PCAPs.
 
 * Each determined (protocol, service_port) maps to the first class of the
   hand-curated table (``configs/traffic-classes.yaml``) that lists it, else to
   ``other_wellknown`` / ``other_registered``; a flow without a service port is
-  ``undetermined``.
+  assigned its saved ``class_only`` label or ``undetermined``.
 * A prefix's dominant class is the most frequent class (flows) when its share
   reaches ``dominant_min_share``, else ``mixed``.
 * ``many_ports_syn`` is a prefix-level marker of an observed pattern (SYN sent
@@ -26,15 +26,18 @@ from pathlib import Path
 import tempfile
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import yaml
 
 from mawi_global_analysis.flow_size_ks.analysis import OVERALL, _git_identity
 from mawi_global_analysis.hashing import sha256_file
-from mawi_global_analysis.port_composition.analysis import read_ks_bundle
+from mawi_global_analysis.port_composition.analysis import (
+    COMPOSITION_SCHEMAS, SCHEMA as COMPOSITION_SCHEMA, V3_SCHEMA, read_ks_bundle,
+)
+from mawi_global_analysis.service_port import MAX_PORT, NO_CLASS, PortClassLookup, parse_v3_rule
 
 SCHEMA = 'traffic-class-v1'
-COMPOSITION_SCHEMA = 'port-composition-v2'
 FALLBACK = ('other_wellknown', 'other_registered', 'undetermined')
 RESERVED = (*FALLBACK, 'mixed')
 PROTOCOLS = ('tcp', 'udp')
@@ -64,6 +67,13 @@ class ClassRule:
             if port in ports.get(protocol, ()):
                 return name
         return 'other_wellknown' if port <= self.wellknown_max else 'other_registered'
+
+    def port_lookup(self) -> PortClassLookup:
+        named = np.full((len(PROTOCOLS), MAX_PORT + 1), NO_CLASS, dtype=np.int32)
+        for class_id, (_, ports) in enumerate(self.classes):
+            for protocol_id, protocol in enumerate(PROTOCOLS):
+                named[protocol_id, list(ports[protocol])] = class_id
+        return PortClassLookup(self.order, named, self.wellknown_max)
 
 
 def _number(value: Any, label: str, *, integer: bool = False, low: float = 0, high: float = 1) -> Any:
@@ -115,9 +125,30 @@ def parse_rule(text: str) -> ClassRule:
 def load_rule(path: Path | None = None) -> tuple[ClassRule, str, str, str]:
     """Return ``(rule, exact text, sha256, path label)``."""
     resolved = Path(path).expanduser().resolve() if path is not None else DEFAULT_CONFIG_PATH
-    text = resolved.read_text(encoding='utf-8')
+    text = resolved.read_bytes().decode('utf-8')
     label = str(resolved) if path is not None else 'configs/traffic-classes.yaml (default)'
     return parse_rule(text), text, hashlib.sha256(text.encode('utf-8')).hexdigest(), label
+
+
+def load_class_record(path: Path | None = None) -> tuple[ClassRule, dict[str, Any]]:
+    rule, text, digest, label = load_rule(path)
+    return rule, {'path': label, 'text': text, 'sha256': digest, 'order': list(rule.order),
+                  'dominant_min_share': rule.dominant_min_share, 'many_ports_syn': rule.many_ports_syn}
+
+
+def rule_text(record: dict, label: str) -> str:
+    content = record.get('text')
+    if not isinstance(content, str) or hashlib.sha256(content.encode('utf-8')).hexdigest() != record.get('sha256'):
+        raise ValueError(f'{label}: saved rule text sha256 mismatch')
+    return content
+
+
+def composition_class(rule: ClassRule, protocol: str, port: int | None, class_only: str = '') -> str:
+    if class_only:
+        if port is not None or not any(name == class_only and ports.get(protocol) for name, ports in rule.classes):
+            raise ValueError(f'invalid class_only label {class_only!r} for {protocol}/{port}')
+        return class_only
+    return rule.classify(protocol, port)
 
 
 # ---------------------------------------------------------------- inputs
@@ -136,13 +167,33 @@ def load_composition(path: Path) -> dict[str, Any]:
         summary = json.loads((path / 'summary.json').read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
         raise ValueError(f'port-composition summary unreadable: {path}: {error}') from error
-    if summary.get('schema_version') != COMPOSITION_SCHEMA:
-        raise ValueError(f'port-composition bundle must be {COMPOSITION_SCHEMA}: {path}')
+    schema = summary.get('schema_version')
+    if schema not in COMPOSITION_SCHEMAS:
+        raise ValueError(f'port-composition bundle must be one of {COMPOSITION_SCHEMAS}: {path}')
     composition = pd.read_csv(_verified(path, summary, 'composition.csv'), dtype=str, keep_default_na=False)
     prefix_summary = pd.read_csv(_verified(path, summary, 'prefix_summary.csv'), dtype=str,
                                  keep_default_na=False)
-    return {'path': path, 'summary': summary, 'summary_sha256': sha256_file(path / 'summary.json'),
-            'composition': composition, 'prefix_summary': prefix_summary}
+    bundle = {'path': path, 'summary': summary, 'summary_sha256': sha256_file(path / 'summary.json'),
+              'composition': composition, 'prefix_summary': prefix_summary}
+    if schema == V3_SCHEMA:
+        class_record = summary.get('class_rule') or {}
+        rule_record = summary.get('service_port_rule') or {}
+        if parse_v3_rule(rule_text(rule_record, 'service port')) != rule_record.get('rule'):
+            raise ValueError('parsed v3 service port rule differs from its summary metadata')
+        bound = parse_rule(rule_text(class_record, 'traffic class'))
+        if class_record.get('order') != list(bound.order):
+            raise ValueError('saved traffic class order differs from its rule text')
+        required = {'class_only', 'basis_same_class_flows', 'flows', 'service_port', 'prefix_role'}
+        if required - set(composition.columns):
+            raise ValueError('v3 composition is missing class_only or its supporting columns')
+        class_only = composition.class_only.ne('')
+        basis = composition.basis_same_class_flows
+        if ((class_only & (composition.service_port.ne('') | (basis != composition.flows)
+                           | ~composition.prefix_role.isin(('', 'internal', 'undetermined'))))
+                | (~class_only & basis.ne('0'))).any():
+            raise ValueError('v3 composition has inconsistent class_only rows')
+        bundle['bound_class_rule'] = bound
+    return bundle
 
 
 def load_ks(path: Path, composition: dict[str, Any]) -> dict[str, Any]:
@@ -196,7 +247,12 @@ class ClassResult:
 def classify(composition_dir: Path, ks_dir: Path, rule_path: Path | None = None) -> ClassResult:
     composition = load_composition(composition_dir)
     ks = load_ks(ks_dir, composition)
-    rule, text, digest, label = load_rule(rule_path)
+    if 'bound_class_rule' in composition:
+        rule, rule_record = composition['bound_class_rule'], composition['summary']['class_rule']
+        if rule_path is not None and load_class_record(rule_path)[1]['sha256'] != rule_record['sha256']:
+            raise ValueError('traffic class table differs from the table bound to the v3 composition')
+    else:
+        rule, rule_record = load_class_record(rule_path)
     frame = composition['composition']
     ids = frame.iloc[0][list(IDENTIFIERS[:4])].tolist() if len(frame) else ['', '', '', '']
     summary_rows = composition['prefix_summary'].set_index('prefix')
@@ -206,8 +262,9 @@ def classify(composition_dir: Path, ks_dir: Path, rule_path: Path | None = None)
 
     counters = ('flows', 'packets', 'bytes')
     frame = frame.assign(**{c: frame[c].astype('int64') for c in (*counters, 'tcp_syn_observed_flows')})
-    frame['traffic_class'] = [rule.classify(protocol, int(port) if port else None)
-                              for protocol, port in zip(frame.protocol, frame.service_port)]
+    labels = frame['class_only'] if 'bound_class_rule' in composition else ('',) * len(frame)
+    frame['traffic_class'] = [composition_class(rule, protocol, int(port) if port else None, label)
+                              for protocol, port, label in zip(frame.protocol, frame.service_port, labels)]
     for role in ('server', 'client'):
         frame[f'{role}_flows'] = frame.flows.where(frame.prefix_role == role, 0)
 
@@ -269,9 +326,6 @@ def classify(composition_dir: Path, ks_dir: Path, rule_path: Path | None = None)
             'ks_distance': ks_row.get('ks_distance', ''), 'x_star': ks_row.get('x_star', ''),
             'ks_flow_count': ks_row.get('flow_count', ''),
         })
-    rule_record = {'path': label, 'text': text, 'sha256': digest,
-                   'order': list(rule.order), 'dominant_min_share': rule.dominant_min_share,
-                   'many_ports_syn': rule.many_ports_syn}
     return ClassResult(composition, ks, rule, rule_record, class_rows, prefix_rows)
 
 
@@ -328,8 +382,9 @@ def export(result: ClassResult, output_dir: Path) -> Path:
             'evidence_note': 'Derived from saved bundles only. Classes are port-table labels; '
                              'many_ports_syn is an observed pattern, not a statement about intent.',
             'definitions': {
-                'traffic_class': 'first listed class naming (protocol, service_port); else other_wellknown '
-                                 '(<= wellknown_max) / other_registered; no service port -> undetermined',
+                'traffic_class': 'class_only when supplied; else first listed class naming (protocol, service_port); '
+                                 'other_wellknown (<= wellknown_max) / other_registered for unlisted ports, '
+                                 'undetermined for a blank port and class',
                 'dominant_class': 'most frequent class by flows if its share >= dominant_min_share, else mixed; '
                                   'ties by class order',
                 'many_ports_syn': 'all of: distinct_keys >= min_distinct_keys, top key flow share < '
@@ -338,6 +393,8 @@ def export(result: ClassResult, output_dir: Path) -> Path:
                 'shares': 'divided by the prefix (or Overall) total, undetermined included',
             },
             'class_rule': result.rule_record,
+            'service_port_rule': comp['summary'].get('service_port_rule'),
+            'port_composition_schema': comp['summary']['schema_version'],
             'inputs': {
                 'port_composition': {'path': str(comp['path']), 'summary_sha256': comp['summary_sha256']},
                 'flow_size_ks': {'path': result.ks['path'], 'summary_sha256': result.ks['summary_sha256']},

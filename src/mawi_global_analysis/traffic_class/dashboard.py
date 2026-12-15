@@ -21,6 +21,7 @@ from urllib.parse import quote
 from mawi_global_analysis.flow_size_ks.analysis import OVERALL
 from mawi_global_analysis.flow_size_ks.figure import resolve_font
 from mawi_global_analysis.hashing import sha256_file
+from mawi_global_analysis.port_composition.analysis import SCHEMA as LEGACY_COMPOSITION_SCHEMA
 
 from .analysis import load_bundle
 from .figure import CATEGORICAL, class_colors, heatmap, row_label, save, stacked
@@ -74,6 +75,9 @@ def _check_inputs(bundles: list[dict]) -> None:
             raise ValueError('all bundles must share dataset and run (one common Overall)')
         if bundle['order'] != bundles[0]['order'] or s['class_rule']['sha256'] != first['class_rule']['sha256']:
             raise ValueError('all bundles must use the same class table')
+        if s.get('port_composition_schema', LEGACY_COMPOSITION_SCHEMA) != first.get(
+                'port_composition_schema', LEGACY_COMPOSITION_SCHEMA):
+            raise ValueError('all bundles must use the same port composition schema')
         row = bundle['prefixes'][bundle['prefixes'].prefix == OVERALL].iloc[0]
         overall.append(tuple(row[k] for k in _OVERALL_KEYS))
     if len(set(overall)) != 1:
@@ -101,6 +105,50 @@ def _points(bundles: list[dict]) -> list[dict]:
     return points
 
 
+def _comparison_table(headings, rows):
+    header = ''.join(f'<th scope="col">{escape(str(cell))}</th>' for cell in headings)
+    body = ''.join('<tr>' + ''.join(f'<td>{escape(str(cell))}</td>' for cell in row) + '</tr>' for row in rows)
+    return f'<div class="port-table-scroll"><table><thead><tr>{header}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+def _comparison_section(comparison):
+    def percent(value):
+        return '—' if value is None else f'{value:.2%}'
+
+    panels = []
+    unknown = comparison['undetermined']
+    before_bases, after_bases = (comparison['by_rule_basis'][side] for side in ('before', 'after'))
+    for metric, label in (('flows', 'フロー数'), ('packets', 'パケット数'), ('bytes', 'バイト数')):
+        k = metric
+        changes = (
+            ('変更前の undetermined', f"{unknown['before'][k]:,}", percent(unknown['before_overall_share'][k])),
+            ('変更後の undetermined', f"{unknown['after'][k]:,}", percent(unknown['after_overall_share'][k])),
+            ('undetermined の削減数', f"{unknown['reduction'][k]:,}", '—'),
+            ('サービスポートが変化', f"{comparison['service_port_changed'][k]:,}",
+             percent(comparison['overall_share']['service_port_changed'][k])),
+            ('通信クラスが変化', f"{comparison['class_changed'][k]:,}",
+             percent(comparison['overall_share']['class_changed'][k])),
+            ('ポートまたはクラスが変化', f"{comparison['port_or_class_changed'][k]:,}",
+             percent(comparison['overall_share']['port_or_class_changed'][k])),
+        )
+        bases = ((name, f"{before_bases.get(name, {}).get(k, 0):,}",
+                  f"{after_bases.get(name, {}).get(k, 0):,}")
+                 for name in dict.fromkeys((*after_bases, *before_bases)))
+        destinations = ((name, f'{counts[k]:,}', f"{comparison['undetermined_to_class'][name][k]:,}")
+                        for name, counts in comparison['moved_to_class'].items())
+        panels.append(
+            f'<details{" open" if k == "flows" else ""}><summary>{label}</summary>'
+            f'<p class="note">Overall {comparison["overall"][k]:,} / '
+            f'undetermined の削減率 {percent(unknown["reduction_rate"][k])}</p>'
+            + _comparison_table(('項目', label, 'Overall比'), changes)
+            + _comparison_table(('判定根拠', '変更前 B', '変更後 C'), bases)
+            + _comparison_table(('移動先クラス', '全クラスから', 'undetermined から'), destinations)
+            + '</details>')
+    return ('<section id="service-port-comparison"><h2>サービスポート推定規則の比較（Overall）</h2>'
+            '<p class="note">B は52件の対応表と旧規則、C は同じ対応表と改善規則です。</p>'
+            + ''.join(panels) + '</section>')
+
+
 def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], target: Path, *,
                     port_details: dict | None = None) -> None:
     methods = [b['summary']['selection_method'] for b in bundles]
@@ -111,6 +159,10 @@ def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], tar
     detail_section, detail_scripts = '', ''
     if port_details is not None:
         detail_section = _PORT_DETAIL_SECTION
+        comparison = port_details.get('service_port_comparison')
+        if comparison is not None:
+            detail_section = _comparison_section(comparison) + detail_section
+            port_details = {key: value for key, value in port_details.items() if key != 'service_port_comparison'}
         script = Path(__file__).with_name('port_detail_view.js').read_text(encoding='utf-8')
         detail_scripts = (f'<script id="port-detail-data" type="application/json">{script_json(port_details)}'
                           f'</script>\n<script>\n{script}</script>')

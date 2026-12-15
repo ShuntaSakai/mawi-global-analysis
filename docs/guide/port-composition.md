@@ -12,11 +12,32 @@
 | パケット数・バイト数 | canonical `packet_count`、`byte_count`（`flows-v4`：PCAPの `orig_len` の合計） |
 | 両端が同じPrefix | KSと同じく1回だけ数える。`prefix_role=internal` |
 | 両端が別々の選定Prefix | それぞれのPrefixで1回ずつ数える（KSと同じ） |
-| サービスポート | 下の規則でフローの2つのポートから1つ選ぶ。向き（src/dst）には依存しない。決められないフローは空欄（判定不能） |
+| サービスポート | 下の規則でフローの2つのポートから1つ選ぶ。向き（src/dst）には依存しない。クラスのみが決まった場合と判定不能の場合は空欄 |
 | `prefix_role` | `internal`（両端がPrefix内）→ `symmetric`（両ポートが同じ）→ `undetermined`（サービスポートが判定不能）→ `server`（Prefix側のポートがサービスポート）→ `client` の順に判定。Overallは空 |
-| TCPのSYN | 素のSYN（SYN=1, ACK=0）を観測したフローの `initial_syn_receiver_*` だけを使う（規則の4と補助列）。canonicalのsrc/dstを役割とみなさない |
+| TCPのSYN | 素のSYN（SYN=1, ACK=0）を観測したフローの `initial_syn_receiver_*` を判定と補助列に使う。canonicalのsrc/dstを役割とみなさない |
 
-### サービスポートの規則（`configs/port-composition.yaml`）
+### 改善規則（`port-composition-v3`）
+
+`aggregate` に `--class-rule configs/traffic-classes.yaml` を渡す。判定順序は
+`equal` → `syn_receiver` → `preferred` → `tier` → `class_match` →
+`same_class` → `undetermined`。等しいポートをまず採用し、次に素のTCP SYNの受信側を採用する。
+優先判定は両端が1024以上で、使用中の表で片方だけが当該プロトコルの名前付きクラスに直接一致する場合に適用する。
+階層で決まらなければ、Well-knownを含む表全体で片方のみの直接一致を探す。
+両端が同じ名前付きクラスに一致した場合は `class_only` にクラス名を記録し、
+`service_port` を空欄にする。Prefix内の両端は `internal`、片端だけの所属は `undetermined`。
+空欄の行はポートランキングのキーに含めず、すべての構成比の分母に含める。
+
+規則と表の全文・SHA-256、プロトコル別の優先ポートを `summary.json` に保存する。
+`--ks-bundle` を指定した場合、保存済みの全度数と元のKS統計も照合する。
+`--use-saved-selection` は別の選定runのmanifestがないときに限り、過去に所属のハッシュ・件数・
+flow_id指紋の照合に成功した保存済みKSからPrefixを取得する。現在のCSVから所属を再計算し、
+所属件数と全度数・KS統計を照合する。元の所属ファイルを直接照合できないことは来歴に記録する。
+
+v3の `composition.csv` には `class_only`、`basis_class_match_flows`、`basis_same_class_flows` が
+加わる。任意の `flow_detail.csv.gz` にも `class_only` が入る。旧規則は `--class-rule` を省略して実行する。
+改善前後の比較とPCごとのコマンドは[通信クラスの実行手順](traffic-class.md#サービスポート推定規則の比較abc)を参照。
+
+### 旧規則（`configs/port-composition.yaml`）
 
 判定は独立モジュール `mawi_global_analysis.service_port`（`classify` はベクトル版、`choose` は1件版）に
 あり、KSなど他の解析からも import できる。規則は次の順で最初に当てはまったものを使い、

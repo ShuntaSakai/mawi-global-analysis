@@ -1,6 +1,6 @@
 # 通信クラス構成（分類と図）
 
-[通信構成](port-composition.md)（`port-composition-v2`）の出力を、手書きの対応表で通信クラス
+[通信構成](port-composition.md)（`port-composition-v2` または `port-composition-v3`）の出力を、手書きの対応表で通信クラス
 （web・dns・vpn など）に分類し、KS値 D と並べた図とダッシュボードを作る。
 `classify`（選定方法ごとの分類）と `render`（図）は分かれている。どちらも保存済みの出力だけを
 読み、フローやPCAPは読まない。集計出力をMacにコピーして実行できる。
@@ -9,7 +9,7 @@
 
 | 項目 | 定義 |
 | --- | --- |
-| 通信クラス | （プロトコル, サービスポート）を、`configs/traffic-classes.yaml` の表で最初に名前を挙げたクラスに割り当てる。表にないポートは `other_wellknown`（`wellknown_max`=1023 以下）か `other_registered`、サービスポートが空欄（判定不能）なら `undetermined` |
+| 通信クラス | v3で `class_only` がある行はそのクラスを使う。サービスポートがある場合は（プロトコル, サービスポート）を対応表で引く。表にないポートは `other_wellknown`（`wellknown_max`=1023 以下）か `other_registered`。ポートとクラスが両方空欄の行は `undetermined` |
 | 割合 | フロー数（とパケット数・バイト数）をPrefix（またはOverall）の総数で割る。`undetermined` も分母に含める |
 | 主なクラス `dominant_class` | フロー数が最も多いクラス（同数ならクラスの並び順）の割合が `dominant_min_share`（0.5）以上ならそのクラス、未満なら `mixed`。`top_class` は割合によらず最多のクラス |
 | 多数のポートへのSYN `many_ports_syn` | Prefix単位の目印。次をすべて満たす：判定できたキーの種類 ≥ 100、最多キーの割合 < 0.05、観測した素のSYNのうちPrefix側が送った割合 ≥ 0.9、1パケットのフローの割合 ≥ 0.8。観測パターンであり、意図は判定しない。クラス構成は変えない。Overallは空欄 |
@@ -258,9 +258,94 @@ TCP/UDP 別合計を、保存済みのポート構成と照合してから公開
 `web` を参考情報として表示する。クラス候補は通信クラス構成に反映されない。Prefix 選択時は当該 Prefix の
 TCP/UDP 別件数が出る。`--undetermined-audit` なしでも従来の bundle を描画できる。
 
+## サービスポート推定規則の比較（A・B・C）
+
+| 条件 | 対応表とサービスポート規則 | 成果物 |
+| --- | --- | --- |
+| A | 45件、旧規則 | UDP/3389修正後の保存済み `traffic-class-*-classes-udp3389` を再利用 |
+| B | 52件、旧規則 | 保存済みのv2ポート構成とKSから通信クラスを再分類 |
+| C | 52件、改善規則 | canonical `flows.csv` と保存済み選定・KSからv3ポート構成、通信クラス構成、クラス別フローサイズを集計 |
+
+`--compare-legacy` はBと同じv2ポート構成を指定し、Cの集計時にOverallの全フローへ旧規則と
+改善規則を適用する。出力 `service_port_changes.csv` は変更前後のクラス・判定根拠・ポート番号変更の有無
+の組ごとのフロー数・パケット数・バイト数。`summary.json` の `comparison` に全クラス間の移動、
+判定根拠別件数、`undetermined` の前後件数と削減率、変更件数のOverall比を保存する。
+ポート番号変更には空欄との間の変化を含む。空欄のまま `class_only` が付くフローはクラス変更に含める。
+削減率は「前−後」を変更前の `undetermined` で割り、Overall比は同じ指標での全体を分母とする。
+分母がゼロの割合は空欄。移動表の前後のクラス別合計はBとCの構成と照合する。
+
+研究室PCのリポジトリルートから、該当する設定を選び、続く共通コマンドをBashで実行する。
+既存の `flows.csv`、選定run、所属、KS bundle、Aおよびv2ポート構成を入力として使う。
+
+**MAWI**
+
+```bash
+DATASET=202604081400
+FLOW_SELECTION=canonical-2stage-flow-t1-h0-v4
+FONT_ARGS=(--font "Noto Sans CJK JP")
+```
+
+**CAIDA**
+
+```bash
+DATASET=caida-20240718-1900-15m
+FLOW_SELECTION=canonical-2stage-flow-t1-h0
+FONT_ARGS=(--font-file "$HOME/fonts/HaranoAjiGothic-Regular.otf")
+```
+
+どちらのPCでも、使用するフォントに合わせて `FONT_ARGS=(--font-file "/path/to/japanese-font.otf")` を指定できる。
+別選定のmanifestがある場合は既存の照合を使う。欠けている場合は、既存KSに必要な所属照合の証拠があるときだけ
+`--use-saved-selection` で集計を続ける。
+
+```bash
+(
+  set -e
+  R="results/$DATASET"
+  OUT="$R/service-port-v3"
+  mkdir "$OUT"
+  class_inputs=()
+  size_inputs=()
+  for pair in agurim-ipv4-tcp-udp-v4:volume "$FLOW_SELECTION:flow_count" random24-n30-s20260408:random24; do
+    selection=${pair%%:*}
+    method=${pair##*:}
+    ks="$R/flow-size-ks-$selection"
+    legacy="$R/port-composition-$selection"
+    improved="$OUT/port-composition-$selection"
+    classified="$OUT/C-traffic-class-$selection"
+    sizes="$OUT/C-traffic-class-size-$selection"
+    comparison=()
+    if [[ "$method" == volume ]]; then comparison=(--compare-legacy "$legacy"); fi
+
+    uv run python -m mawi_global_analysis.traffic_class classify \
+      --composition "$legacy" --ks-bundle "$ks" --rule configs/traffic-classes.yaml \
+      --output "$OUT/B-traffic-class-$selection"
+    uv run python -m mawi_global_analysis.port_composition aggregate \
+      --root "$PWD" --dataset "$DATASET" --ks-bundle "$ks" --selection-method "$method" \
+      --class-rule configs/traffic-classes.yaml --use-saved-selection "${comparison[@]}" --output "$improved"
+    uv run python -m mawi_global_analysis.traffic_class classify \
+      --composition "$improved" --ks-bundle "$ks" --output "$classified"
+    uv run python -m mawi_global_analysis.traffic_class_size aggregate \
+      --root "$PWD" --ks-bundle "$ks" --composition "$improved" --traffic-class "$classified" \
+      --use-saved-selection --output "$sizes"
+
+    class_inputs+=(--input "$classified" --composition "$improved")
+    size_inputs+=(--input "$sizes")
+  done
+
+  uv run python -m mawi_global_analysis.traffic_class render \
+    "${class_inputs[@]}" "${FONT_ARGS[@]}" --output "$OUT/figures"
+  uv run python -m mawi_global_analysis.traffic_class_size render \
+    "${size_inputs[@]}" "${FONT_ARGS[@]}" --traffic-class web --output "$OUT/size-report"
+)
+```
+
+`figures/dashboard.html` の比較欄で、件数・削減率・Overall比を3指標で確認できる。上の例では
+共通Overallの比較をvolumeのv3 bundleに1回だけ保存する。IANA登録名もポート詳細に表示する場合は、
+従来どおり `traffic_class render` の `--iana-registry` に保存済み登録簿を指定する。
+
 ## Phase 2 のフローサイズ分布
 
-`mawi_global_analysis.traffic_class_size aggregate` は選定方法ごとに KS、ポート構成 v2、
+`mawi_global_analysis.traffic_class_size aggregate` は選定方法ごとに KS、ポート構成 v2 または v3、
 Phase 1 の13クラスの bundle と、KS が参照する保存済み run・canonical flow CSV を使う。
 集計ルールは2種類とも入力 bundle に保存された全文と SHA-256 を使う。範囲は canonical 双方向
 IPv4 TCP/UDP の全フロー。サイズは `packet_count`。各 native Prefix は `src_ip OR dst_ip` で

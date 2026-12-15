@@ -10,7 +10,7 @@ from mawi_global_analysis.traffic_class import analysis
 from mawi_global_analysis.traffic_class.cli import main
 
 from test_port_composition import A, _save_run
-from test_traffic_class import _bundles, font  # noqa: F401 (fixture)
+from test_traffic_class import _bundles, class_table_45, font  # noqa: F401 (fixtures)
 
 
 def _rows(path):
@@ -19,7 +19,7 @@ def _rows(path):
 
 
 @pytest.fixture
-def audit_inputs(tmp_path):
+def audit_inputs(tmp_path, class_table_45):
     left, right = '192.0.2.1', '198.18.0.1'
     specs = [(left, a, right, b, protocol, packets, syn) for a, b, protocol, packets, syn in (
         (3389, 3307, 17, 7, None), (80, 443, 6, 2, None), (53, 123, 17, 4, None),
@@ -32,9 +32,9 @@ def audit_inputs(tmp_path):
     saved = _save_run(tmp_path / 'source', 'fixture', specs, (A,))
     composition, ks = _bundles(saved, tmp_path)
     rule = tmp_path / 'before.yaml'
-    rule.write_text(analysis.load_rule()[1].replace('    udp: [3389]\n', ''))
+    rule.write_text(class_table_45.read_text().replace('    udp: [3389]\n', ''))
     before = analysis.export(analysis.classify(composition, ks, rule), tmp_path / 'before')
-    after = analysis.export(analysis.classify(composition, ks), tmp_path / 'after')
+    after = analysis.export(analysis.classify(composition, ks, class_table_45), tmp_path / 'after')
     registry = tmp_path / 'iana.csv'
     registry.write_text('Service Name,Port Number,Transport Protocol,Description\n'
                         'http,80,tcp,HTTP\nhttp,80,udp,HTTP\n'

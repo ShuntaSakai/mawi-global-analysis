@@ -12,8 +12,9 @@ from xml.etree import ElementTree
 
 from mawi_global_analysis import service_port
 from mawi_global_analysis.flow_size_ks.analysis import OVERALL
+from mawi_global_analysis.flow_size_ks.figure import resolve_font
 from mawi_global_analysis.hashing import sha256_file
-from mawi_global_analysis.port_composition.analysis import _write_csv
+from mawi_global_analysis.port_composition.analysis import V3_SCHEMA, _write_csv
 from mawi_global_analysis.traffic_class.analysis import _publish, _verified
 from mawi_global_analysis.traffic_class.figure import CATEGORICAL, class_colors, plt
 
@@ -65,7 +66,9 @@ def _load(path):
     if summary.get('schema_version') != SCHEMA:
         raise ValueError(f'{path}: expected {SCHEMA}')
     rule = saved_class_rule(summary['class_rule'])
-    saved_rule(summary['service_port_rule'], service_port.parse_rule, 'service port')
+    improved = summary.get('port_composition_schema') == V3_SCHEMA
+    parse = service_port.parse_v3_rule if improved else service_port.parse_rule
+    saved_rule(summary['service_port_rule'], parse, 'service port')
     prefixes = list(_checked_rows(path, summary, 'composition_adjusted_ks.csv', PREFIX_STATS))
     if not prefixes or [row['prefix'] for row in prefixes] != summary['selected_prefixes'] or \
             len({row['prefix'] for row in prefixes}) != len(prefixes) or OVERALL in summary['selected_prefixes']:
@@ -275,7 +278,9 @@ def _table(headers, rows):
     return f'<div class="table"><table><thead><tr>{cols}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
-def render_report(paths, output, *, method=None, prefix=None, traffic_class=None):
+def render_report(paths, output, *, method=None, prefix=None, traffic_class=None, font=None, font_file=None):
+    family = resolve_font(font, font_file) if font is not None or font_file is not None else None
+
     def build(work):
         bundles = [_load(path) for path in paths]
         if not bundles or len({bundle.method for bundle in bundles}) != len(bundles):
@@ -307,8 +312,9 @@ def render_report(paths, output, *, method=None, prefix=None, traffic_class=None
             stats.extend((bundle.method, metric, len(bundle.prefixes), len(samples), *_quantiles(samples))
                          for metric, samples in values.items())
             changes.append((bundle.method, *counts))
-        _draw_cdfs(chosen, selected_prefix, name, chosen_tables, work)
-        _draw_scatter(bundles, work / 'ks_change.svg')
+        with plt.rc_context({'font.family': family} if family is not None else {}):
+            _draw_cdfs(chosen, selected_prefix, name, chosen_tables, work)
+            _draw_scatter(bundles, work / 'ks_change.svg')
         _write_csv(work / 'selection_method_stats.csv', STAT_COLUMNS, stats)
         _write_csv(work / 'selection_method_changes.csv', CHANGE_COLUMNS, changes)
         colors = class_colors(chosen.order)
@@ -336,6 +342,7 @@ def render_report(paths, output, *, method=None, prefix=None, traffic_class=None
                            'all_cdf_support_and_normalization': True,
                            'all_saved_ks_distances_and_maximum_positions': True},
             'cdf_selection': selection,
+            'font': family,
             'dashboard': {'format': 'offline-interactive-html-v1', 'prefix_count': sum(len(b.prefixes) for b in bundles),
                           'class_count': len(chosen.order), 'cdf_values': 'normalized display values on exact support',
                           **dashboard},

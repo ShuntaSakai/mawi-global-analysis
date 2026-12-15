@@ -41,8 +41,21 @@ NEW_CLASSES = {
     'file_transfer': [('tcp', p) for p in (20, 21, 139, 445, 873)],
     'database': [('tcp', p) for p in (3306, 5432, 6379, 27017)],
 }
+ADDED_PORTS = {
+    ('tcp', 1433): 'database', ('tcp', 1521): 'database', ('tcp', 11211): 'database',
+    ('udp', 5353): 'dns', ('udp', 853): 'dns',
+    ('tcp', 989): 'file_transfer', ('tcp', 990): 'file_transfer',
+}
 CLASS_ORDER = ('web', 'quic', 'dns', 'mail', 'remote', 'vpn', 'ntp', *NEW_CLASSES,
                'other_wellknown', 'other_registered', 'undetermined')
+
+
+@pytest.fixture
+def class_table_45(tmp_path):
+    path = tmp_path / 'table45.yaml'
+    path.write_text((ROOT / 'configs/traffic-classes.yaml').read_text().replace('udp: [53, 853, 5353]', 'udp: [53]')
+                    .replace(', 989, 990', '').replace('1433, 1521, ', '').replace(', 11211', ''))
+    return path
 
 
 def _bundles(saved, tmp_path, name='main', selection_run=None, method='volume', dataset='fixture'):  # noqa: F811
@@ -105,9 +118,9 @@ def test_added_port_assignments_are_the_only_rule_changes(tmp_path):
                 changed[protocol, port] = after
         assert current.classify(protocol, None) == legacy.classify(protocol, None) == 'undetermined'
     expected = {key: name for name, keys in NEW_CLASSES.items() for key in keys}
-    assert changed == expected | {('udp', 3389): 'remote'}
+    assert changed == expected | {('udp', 3389): 'remote'} | ADDED_PORTS
     with pytest.raises(ValueError, match='tcp/3478 is listed in both realtime and file_transfer'):
-        analysis.parse_rule(text.replace('tcp: [20, 21, 139, 445, 873]', 'tcp: [20, 21, 139, 445, 873, 3478]'))
+        analysis.parse_rule(text.replace('873, 989, 990]', '873, 989, 990, 3478]'))
 
 
 def test_class_composition_dominant_and_marker(saved, tmp_path):  # noqa: F811

@@ -13,7 +13,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate = commands.add_parser('aggregate', help='aggregate one selection method')
     aggregate.add_argument('--root', type=Path, default=Path('.'), help='repository containing saved runs')
     aggregate.add_argument('--ks-bundle', type=Path, required=True)
-    aggregate.add_argument('--composition', type=Path, required=True, help='port-composition-v2 bundle')
+    aggregate.add_argument('--composition', type=Path, required=True, help='port-composition v2 or v3 bundle')
     aggregate.add_argument('--traffic-class', type=Path, required=True, help='traffic-class-v1 bundle')
     aggregate.add_argument('--chunksize', type=int, default=500_000)
     aggregate.add_argument('--use-saved-selection', action='store_true',
@@ -23,6 +23,8 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument('--method', help='selection_method for the two CDFs (default: first input containing Prefix)')
     render.add_argument('--prefix', help='native Prefix for the two CDFs (default: first nonempty Prefix)')
     render.add_argument('--traffic-class', help='class for the class CDF (default: most frequent in the Prefix)')
+    render.add_argument('--font', help='font family for the SVG figures')
+    render.add_argument('--font-file', help='installed or local font file for the SVG figures')
     for command in (aggregate, render):
         command.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     args = parser.parse_args(argv)
@@ -36,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             from .report import render_report
             path = render_report(args.input, args.output, method=args.method, prefix=args.prefix,
-                                 traffic_class=args.traffic_class)
+                                 traffic_class=args.traffic_class, font=args.font, font_file=args.font_file)
     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
         print(f'error: {error}', file=sys.stderr)
         return 1

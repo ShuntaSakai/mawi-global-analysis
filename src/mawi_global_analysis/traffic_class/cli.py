@@ -11,7 +11,7 @@ def main(argv: list[str] | None = None) -> int:
                                      description='traffic classes per prefix from a port-composition bundle')
     commands = parser.add_subparsers(dest='command', required=True)
     classify = commands.add_parser('classify', help='classify one port-composition bundle')
-    classify.add_argument('--composition', type=Path, required=True, help='port-composition-v2 bundle')
+    classify.add_argument('--composition', type=Path, required=True, help='port-composition v2 or v3 bundle')
     classify.add_argument('--ks-bundle', type=Path, required=True,
                           help='the flow-size KS bundle the composition was matched to')
     classify.add_argument('--rule', type=Path, default=None,
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     render.add_argument('--input', type=Path, action='append', required=True,
                         help='traffic-class bundle; repeat for up to three selection methods')
     render.add_argument('--composition', type=Path, action='append',
-                        help='matching port-composition-v2 bundle; repeat once per input to enable port details')
+                        help='matching port-composition bundle; repeat once per input to enable port details')
     render.add_argument('--iana-registry', type=Path, help='local IANA CSV snapshot for port details')
     render.add_argument('--undetermined-audit', type=Path,
                         help='verified Overall audit bundle for the undetermined panel (requires --composition)')

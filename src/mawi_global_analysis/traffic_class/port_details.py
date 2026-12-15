@@ -7,11 +7,13 @@ import json
 from pathlib import Path
 
 from mawi_global_analysis.flow_size_ks.analysis import OVERALL
-from mawi_global_analysis.port_composition.analysis import ROLES
+from mawi_global_analysis.port_composition.analysis import ROLES, V3_SCHEMA
 from mawi_global_analysis.service_port import MAX_PORT
 from yaml import YAMLError
 
-from .analysis import COMPOSITION_SCHEMA, IDENTIFIERS, PROTOCOLS, _verified, parse_rule
+from .analysis import (
+    COMPOSITION_SCHEMAS, IDENTIFIERS, PROTOCOLS, _verified, composition_class, parse_rule, rule_text as _rule_text,
+)
 from .iana_registry import load_registry
 
 COUNTS = ('flows', 'packets', 'bytes')
@@ -46,16 +48,9 @@ def _read_manifest(path: Path) -> tuple[dict, str]:
     manifest = path / 'summary.json'
     raw = manifest.read_bytes()
     summary = json.loads(raw)
-    if not isinstance(summary, dict) or summary.get('schema_version') != COMPOSITION_SCHEMA:
-        raise ValueError(f'port-composition bundle must be {COMPOSITION_SCHEMA}: {path}')
+    if not isinstance(summary, dict) or summary.get('schema_version') not in COMPOSITION_SCHEMAS:
+        raise ValueError(f'port-composition bundle must be one of {COMPOSITION_SCHEMAS}: {path}')
     return summary, hashlib.sha256(raw).hexdigest()
-
-
-def _rule_text(record: dict, label: str) -> str:
-    content = record.get('text')
-    if not isinstance(content, str) or hashlib.sha256(content.encode('utf-8')).hexdigest() != record.get('sha256'):
-        raise ValueError(f'{label}: saved rule text sha256 mismatch')
-    return content
 
 
 def _overall_provenance(manifest: dict, path: Path) -> dict:
@@ -115,15 +110,17 @@ def _expected_counts(frame, identity, prefixes, path, classes=None) -> dict:
     return expected
 
 
-def _read_ports(path: Path, identity: tuple, prefixes: list[str], *, overall_only: bool = False) -> dict:
+def _read_ports(path: Path, identity: tuple, prefixes: list[str], *,
+                overall_only: bool = False, improved: bool = False) -> dict:
     known_prefixes = set(prefixes)
     targets = {prefix: {} for prefix in ([OVERALL] if overall_only else prefixes)}
     with path.open(newline='', encoding='utf-8-sig') as stream:
         # Project the required fields once so each streamed row avoids a dictionary of unused fields.
         reader = csv.reader(stream, strict=True)
         columns = next(reader, None)
-        _check_columns(columns, _PORT_FIELDS, path)
-        indexes = [columns.index(name) for name in _PORT_FIELDS]
+        fields = (*_PORT_FIELDS, 'class_only') if improved else _PORT_FIELDS
+        _check_columns(columns, fields, path)
+        indexes = [columns.index(name) for name in fields]
         for row in reader:
             if len(row) != len(columns):
                 raise ValueError(f'{path}:{reader.line_num}: wrong number of CSV fields')
@@ -140,8 +137,8 @@ def _read_ports(path: Path, identity: tuple, prefixes: list[str], *, overall_onl
                 if not port_text.isascii() or not port_text.isdecimal() or int(port_text) > MAX_PORT:
                     raise ValueError(f'{path}:{reader.line_num}: invalid service_port: {port_text!r}')
                 port = int(port_text)
-            values = _counts(dict(zip(COUNTS, counts)) | {'prefix': prefix})
-            key = protocol, port
+            values = _counts(dict(zip(COUNTS, counts[:3])) | {'prefix': prefix})
+            key = (protocol, port, counts[3]) if improved else (protocol, port)
             cells = targets[prefix]
             cells[key] = _add(cells.get(key, _ZERO), values)
     return targets
@@ -175,6 +172,7 @@ def build_port_details(bundles: list[dict], compositions: list[Path],
     targets, method_prefixes, inputs = [], [], []
     shared_overall = None
     shared_source = None
+    comparison, comparison_source = None, None
 
     for bundle in bundles:
         summary = bundle['summary']
@@ -190,6 +188,11 @@ def build_port_details(bundles: list[dict], compositions: list[Path],
         recorded = summary.get('inputs', {}).get('port_composition', {})
         if digest != recorded.get('summary_sha256'):
             raise ValueError(f'{path}: port-composition summary.json sha256 differs from traffic-class input')
+        improved = manifest['schema_version'] == V3_SCHEMA
+        if improved and (manifest.get('class_rule') or {}).get('sha256') != first['sha256']:
+            raise ValueError(f'{path}: traffic class table differs from the v3 composition')
+        if improved and undetermined_audit is not None:
+            raise ValueError('--undetermined-audit requires a legacy v2 composition')
         source = _overall_provenance(manifest, path)
         if undetermined_audit is not None:
             source['canonical_flows'] = _canonical_identity(manifest['provenance'])
@@ -207,18 +210,19 @@ def build_port_details(bundles: list[dict], compositions: list[Path],
         class_counts = _expected_counts(bundle['classes'], identity, prefixes, classes_path, class_indexes)
         prefix_totals = _expected_counts(bundle['prefixes'], identity, prefixes, totals_path)
         try:
-            collapsed = _read_ports(csv_path, identity, prefixes)
+            collapsed = _read_ports(csv_path, identity, prefixes, improved=improved)
         except csv.Error as error:
             raise ValueError(f'{csv_path}: invalid composition CSV: {error}') from error
         prefix_indexes = {}
         for prefix, cells in collapsed.items():
             sums = dict.fromkeys(rule.order, _ZERO)
             compact = []
-            for (protocol, port), values in sorted(cells.items(), key=lambda pair: (
-                    pair[0][0], -1 if pair[0][1] is None else pair[0][1])):
-                key = protocol, port
+            for key, values in sorted(cells.items(), key=lambda pair: (
+                    pair[0][0], -1 if pair[0][1] is None else pair[0][1], pair[0][2:])):
+                protocol, port = key[:2]
+                label = key[2] if improved else ''
                 if key not in port_indexes:
-                    name = rule.classify(protocol, port)
+                    name = composition_class(rule, protocol, port, label)
                     registration = registry.lookup(protocol, port)
                     if registration not in registration_indexes:
                         registration_indexes[registration] = len(registrations)
@@ -254,10 +258,30 @@ def build_port_details(bundles: list[dict], compositions: list[Path],
         inputs.append({'path': str(path), 'selection_method': identity[3],
                        'summary_sha256': digest,
                        'composition_sha256': manifest['files']['composition.csv']['sha256']})
+        audit = manifest.get('comparison') if improved else None
+        if audit is not None:
+            from mawi_global_analysis.port_composition.comparison import CSV_NAME
+
+            if audit.get('csv') != CSV_NAME or (audit.get('scope'), audit.get('before'), audit.get('after')) != (
+                    OVERALL, 'B', 'C'):
+                raise ValueError(f'{path}: invalid service port comparison metadata')
+            _verified(path, manifest, CSV_NAME)
+            numeric = {key: value for key, value in audit.items() if key != 'input'}
+            expected = {name: dict(zip(COUNTS, class_counts[OVERALL, name])) for name in class_indexes}
+            if numeric.get('class_totals', {}).get('after') != expected:
+                raise ValueError(f'{path}: comparison totals differ from the C traffic-class bundle')
+            if comparison is not None and numeric != comparison:
+                raise ValueError(f'{path}: Overall service port comparisons differ between selection methods')
+            comparison = numeric
+            comparison_source = {'composition_summary_sha256': digest, 'path': str(path / CSV_NAME),
+                                 'sha256': manifest['files'][CSV_NAME]['sha256']}
 
     details = {'classes': list(rule.order), 'prefixes': method_prefixes, 'targets': targets,
                'ports': ports, 'registrations': registrations}
     provenance = {'compositions': inputs, 'class_rule_sha256': first['sha256'], 'iana_registry': registry.provenance}
+    if comparison is not None:
+        details['service_port_comparison'] = comparison
+        provenance['service_port_comparison'] = comparison_source
     if undetermined_audit is not None:
         from .undetermined import dashboard_audit
 

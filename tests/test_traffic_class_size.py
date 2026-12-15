@@ -3,20 +3,25 @@ from __future__ import annotations
 
 import csv
 from fractions import Fraction
+import gzip
 import json
 import os
 import re
 
 import pytest
+from matplotlib.font_manager import findfont
 
 from mawi_global_analysis.flow_size_ks import analysis as ks_analysis
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.port_composition import analysis as pc
+from mawi_global_analysis.port_composition.cli import main as port_main
 from mawi_global_analysis.traffic_class import analysis as tc
+from mawi_global_analysis.traffic_class.cli import main as class_main
 from mawi_global_analysis.traffic_class_size.cli import main
 from mawi_global_analysis.traffic_class_size.metrics import compare
 
 from test_port_composition import A, B, FLOWS, ROOT, SEL, _save_run, _selection_run
+from test_traffic_class import class_table_45, font  # noqa: F401 (fixtures)
 
 
 @pytest.mark.parametrize(('overall', 'prefix', 'change'), [
@@ -104,6 +109,130 @@ def aggregate(inputs, out, *options):
     root, ks, pc_bundle, tc_bundle = inputs
     return main(['aggregate', '--root', str(root), '--ks-bundle', str(ks), '--composition',
                  str(pc_bundle), '--traffic-class', str(tc_bundle), '--output', str(out), *options])
+
+
+def test_v3_comparison_against_saved_v2_and_flow_size(tmp_path, font, class_table_45):
+    left, right = '192.0.2.10', '198.51.100.10'
+    specs = [
+        (443, 60000, 6, True, 'web', 'other_registered', 'tier', 'syn_receiver', 1),
+        (1194, 40000, 6, True, 'vpn', 'other_registered', 'preferred', 'syn_receiver', 1),
+        (1433, 30000, 6, False, 'undetermined', 'database', 'undetermined', 'preferred', 1),
+        (5353, 30000, 17, False, 'undetermined', 'dns', 'undetermined', 'preferred', 1),
+        (1433, 30000, 17, False, 'undetermined', 'undetermined', 'undetermined', 'undetermined', 0),
+        (80, 800, 6, False, 'undetermined', 'web', 'undetermined', 'class_match', 1),
+        (80, 443, 6, False, 'undetermined', 'web', 'undetermined', 'same_class', 0),
+        (3306, 5432, 6, False, 'undetermined', 'database', 'undetermined', 'same_class', 0),
+        (80, 53, 6, False, 'undetermined', 'undetermined', 'undetermined', 'undetermined', 0),
+        (1433, 55000, 6, False, 'database', 'database', 'tier', 'preferred', 0),
+        (853, 30000, 17, False, 'dns', 'dns', 'tier', 'tier', 0),
+        (53, 853, 17, False, 'undetermined', 'dns', 'undetermined', 'same_class', 0),
+    ]
+    flow_specs = [(left, a, right, b, proto, i + 1, (right, b) if syn else None)
+                  for i, (a, b, proto, syn, *_) in enumerate(specs)]
+    root, manifest, tables = _save_run(tmp_path / 'source', 'fixture', flow_specs, (A, B))
+    selection = 'saved-selection'
+    _selection_run(root, selection, (A,), dataset='fixture', flow_specs=flow_specs)
+    selection_manifest = root / 'results' / 'fixture' / selection / 'run_manifest.json'
+    immutable = [manifest, selection_manifest, *(path for path, _ in tables.values())]
+    original_ks = ks_analysis.analyze_run(root, 'fixture', 'baseline', selection_run=selection)
+    ks = ks_analysis.export_results(original_ks, tmp_path / 'ks')
+    immutable.extend(ks.iterdir())
+    legacy, _ = pc.run_bundle(root, 'fixture', None, tmp_path / 'v2', selection_method='volume', ks_bundle=ks)
+    immutable.extend(legacy.iterdir())
+    hashes = {path: sha256_file(path) for path in immutable}
+
+    rule_path = ROOT / 'configs/traffic-classes.yaml'
+    a = tc.export(tc.classify(legacy, ks, class_table_45), tmp_path / 'a')
+    b = tc.export(tc.classify(legacy, ks), tmp_path / 'b')
+
+    improved = tmp_path / 'v3'
+    assert port_main(['aggregate', '--root', str(root), '--dataset', 'fixture',
+                      '--selection-method', 'volume', '--ks-bundle', str(ks), '--class-rule', str(rule_path),
+                      '--compare-legacy', str(legacy), '--flow-detail', '--chunksize', '2',
+                      '--output', str(improved)]) == 0
+    metadata = json.loads((improved / 'summary.json').read_text())
+    assert metadata['schema_version'] == 'port-composition-v3'
+    assert metadata['class_rule']['sha256'] == sha256_file(rule_path)
+    assert metadata['service_port_rule']['sha256'] == sha256_file(ROOT / 'configs/port-composition-v3.yaml')
+    assert metadata['selected_prefixes'] == original_ks.provenance['selection_run']['selected_prefixes']
+    assert metadata['provenance']['selection_run'] == original_ks.provenance['selection_run']
+    assert sha256_file(improved / 'service_port_changes.csv') == metadata['files']['service_port_changes.csv']['sha256']
+    numeric = ('flows', 'packets', 'bytes')
+    observed = {tuple(row[heading] for heading in ('before_class', 'after_class', 'before_basis',
+                                                    'after_basis', 'service_port_changed')):
+                tuple(int(row[k]) for k in numeric) for row in rows(improved / 'service_port_changes.csv')}
+    expected = {}
+    for i, (_, _, _, _, before, after, old_basis, new_basis, changed) in enumerate(specs):
+        key = before, after, old_basis, new_basis, str(changed)
+        values = 1, i + 1, 100 * (i + 1) + i
+        expected[key] = tuple(x + y for x, y in zip(expected.get(key, (0, 0, 0)), values))
+    assert observed == expected
+    comparison = metadata['comparison']
+    assert comparison['undetermined']['before']['flows'] == 8
+    assert comparison['undetermined']['after']['flows'] == 2
+    assert comparison['service_port_changed']['flows'] == 5
+    assert comparison['class_changed']['flows'] == 8
+    assert comparison['overall_share']['port_or_class_changed']['flows'] == 8 / 12
+    with gzip.open(improved / 'flow_detail.csv.gz', 'rt') as stream:
+        class_only = [r for r in csv.DictReader(stream) if r['class_only']]
+    assert {r['class_only'] for r in class_only} == {'web', 'database', 'dns'}
+    assert all((r['service_port'], r['rule_basis'], r['prefix_role']) == ('', 'same_class', 'undetermined')
+               for r in class_only)
+    with pytest.raises(ValueError, match='table bound'):
+        tc.classify(improved, ks, class_table_45)
+    c = tc.export(tc.classify(improved, ks), tmp_path / 'c')
+
+    def totals(bundle):
+        return {r['traffic_class']: {k: int(r[k]) for k in numeric}
+                for r in rows(bundle / 'class_composition.csv') if r['prefix'] == 'overall_ipv4'}
+
+    assert totals(a)['database']['flows'] == 0
+    assert totals(b)['database']['flows'] == 1
+    assert len(totals(c)) == 13
+    for side, bundle, column in (('before', b, 'before_class'), ('after', c, 'after_class')):
+        counts = totals(bundle)
+        assert counts == comparison['class_totals'][side]
+        for k in numeric:
+            assert sum(row[k] for row in counts.values()) == comparison['overall'][k]
+            for name in counts:
+                assert counts[name][k] == sum(r[k] for r in comparison['class_transitions'] if r[column] == name)
+
+    phase2 = tmp_path / 'size-c'
+    assert aggregate((root, ks, improved, c), phase2) == 0
+    measured = {(r['prefix'], r['traffic_class']): tuple(r[k] for k in numeric)
+                for r in rows(phase2 / 'class_size_stats.csv')}
+    assert measured == {(r['prefix'], r['traffic_class']): tuple(r[k] for k in numeric)
+                        for r in rows(c / 'class_composition.csv')}
+    phase2_ks = rows(phase2 / 'composition_adjusted_ks.csv')[0]
+    saved_ks = rows(ks / 'prefix_stats.csv')[0]
+    assert (phase2_ks['d_original'], phase2_ks['x_original']) == (saved_ks['ks_distance'], saved_ks['x_star'])
+    validation = json.loads((phase2 / 'summary.json').read_text())['validation']
+    assert validation['cdf_reconstruction'] and validation['ks_original_distance_and_x']
+    report = tmp_path / 'size-report'
+    assert main(['render', '--input', str(phase2), '--font-file', findfont(font), '--output', str(report)]) == 0
+    assert json.loads((report / 'summary.json').read_text())['font'] == font
+    dashboard = tmp_path / 'dashboard'
+    assert class_main(['render', '--input', str(c), '--composition', str(improved), '--output', str(dashboard),
+                       '--font', font, '--dpi', '80']) == 0
+    html = (dashboard / 'dashboard.html').read_text()
+    assert all(label in html for label in ('undetermined の削減率 75.00%', 'サービスポートが変化',
+                                           '移動先クラス', 'same_class', 'class_match'))
+    assert hashes == {path: sha256_file(path) for path in immutable}
+
+    # The same v3 result can be rebuilt from a historically verified selection.
+    parked = tmp_path / 'original-selection.json'
+    selection_manifest.rename(parked)
+    try:
+        reused, _ = pc.run_bundle(root, 'fixture', None, tmp_path / 'saved-selection-v3',
+                                  selection_method='volume', ks_bundle=ks, class_rule_path=rule_path,
+                                  use_saved_selection=True)
+        for name in ('composition.csv', 'prefix_summary.csv'):
+            assert (reused / name).read_bytes() == (improved / name).read_bytes()
+        reuse = json.loads((reused / 'summary.json').read_text())['provenance']['selection_reuse']
+        assert reuse['native_membership_rows_recomputed'] == len(flow_specs)
+        assert not reuse['original_membership_flow_ids_compared']
+    finally:
+        parked.rename(selection_manifest)
 
 
 @pytest.mark.parametrize('dataset', ['202604081400', 'caida-20240718-1900-1m'])

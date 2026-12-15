@@ -218,6 +218,8 @@ def run_audit(before_dir, after_dir, composition_dir, registry_path, output, *,
     def build(work):
         composition = Path(composition_dir).expanduser().resolve()
         summary, digest = _read_manifest(composition)
+        if summary['schema_version'] != classes.COMPOSITION_SCHEMA:
+            raise ValueError('audit-undetermined requires a legacy v2 composition')
         identity = _identity(summary)
         source = _overall_provenance(summary, composition)
         ks_match = summary['ks_consistency']['ks_bundle']

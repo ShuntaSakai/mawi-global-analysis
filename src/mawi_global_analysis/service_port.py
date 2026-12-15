@@ -1,4 +1,4 @@
-"""Configurable rule that picks one service port for a bidirectional flow.
+"""Service-port inference for bidirectional flows.
 
 Dataset-independent: only the two transport ports and, optionally, which
 endpoint received an observed plain TCP SYN are used (no address, capture or
@@ -6,7 +6,9 @@ vantage-point assumption). Canonical ``src``/``dst`` order is the first
 observed direction and is irrelevant to the result, so swapping the two
 endpoints (and the SYN side with them) picks the same port.
 
-Rule, applied in order (the first applicable step decides ``rule_basis``):
+The improved rule uses the named class lookup and the order declared in
+``configs/port-composition-v3.yaml``. The legacy configurable rule applies
+in the following order:
 
 1. ``equal``: both ports are the same; that port is the service port.
 2. ``preferred``: exactly one port is listed in ``preferred_ports`` and
@@ -37,15 +39,21 @@ import numpy as np
 import yaml
 
 MAX_PORT = 65535
-BASES = ('equal', 'preferred', 'tier', 'syn_receiver', 'lower_in_tier', 'undetermined')
+LEGACY_BASES = ('equal', 'preferred', 'tier', 'syn_receiver', 'lower_in_tier', 'undetermined')
+BASES = (*LEGACY_BASES, 'class_match', 'same_class')
 (BASIS_EQUAL, BASIS_PREFERRED, BASIS_TIER, BASIS_SYN_RECEIVER, BASIS_LOWER_IN_TIER,
- BASIS_UNDETERMINED) = range(6)
+ BASIS_UNDETERMINED, BASIS_CLASS_MATCH, BASIS_SAME_CLASS) = range(len(BASES))
 # Which endpoint holds the service port: the first argument, the second, both
 # (equal ports) or none (undetermined). SIDE_NONE is also "no SYN observed".
 SIDE_A, SIDE_B, SIDE_EQUAL, SIDE_NONE = 0, 1, 2, -1
 NO_PORT = -1  # service port of an undetermined flow
 SAME_TIER_OTHERWISE = ('undetermined', 'lower_port')
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / 'configs' / 'port-composition.yaml'
+V3_CONFIG_PATH = DEFAULT_CONFIG_PATH.with_name('port-composition-v3.yaml')
+WELLKNOWN_MAX = 1023
+NO_CLASS = -1
+PROTOCOL_NAMES = {6: 'tcp', 17: 'udp'}
+V3_ORDER = ('equal', 'syn_receiver', 'preferred', 'tier', 'class_match', 'same_class', 'undetermined')
 
 
 @dataclass(frozen=True)
@@ -89,6 +97,31 @@ class ServicePortRule:
 
 DEFAULT_RULE = ServicePortRule(preferred_ports=(51820, 1194, 4500),
                                tiers=((0, 1023), (1024, 49151), (49152, 65535)))
+V3_RULE = ServicePortRule(preferred_ports=(), tiers=DEFAULT_RULE.tiers)
+
+
+@dataclass(frozen=True)
+class PortClassLookup:
+    order: tuple[str, ...]
+    named: np.ndarray  # protocol row, port column; NO_CLASS for an unlisted port
+    wellknown_max: int
+
+    def direct(self, protocol, port) -> np.ndarray:
+        return self.named[(np.asarray(protocol) == 17).astype(np.intp), port]
+
+    def preferred_ports(self, protocol: int) -> tuple[int, ...]:
+        named = self.named[int(protocol == 17)]
+        return tuple((np.flatnonzero(named[WELLKNOWN_MAX + 1:] != NO_CLASS) + WELLKNOWN_MAX + 1).tolist())
+
+    def class_only(self, protocol, endpoint_port, basis) -> np.ndarray:
+        return np.where(basis == BASIS_SAME_CLASS, self.direct(protocol, endpoint_port), NO_CLASS)
+
+    def class_ids(self, protocol, service, class_only) -> np.ndarray:
+        named = self.direct(protocol, np.maximum(service, 0))
+        wellknown, registered, undetermined = range(len(self.order) - 3, len(self.order))
+        return np.select([class_only != NO_CLASS, service == NO_PORT, named != NO_CLASS,
+                          service <= self.wellknown_max],
+                         [class_only, undetermined, named, wellknown], registered)
 
 
 def parse_rule(text: str) -> ServicePortRule:
@@ -112,8 +145,22 @@ def parse_rule(text: str) -> ServicePortRule:
 def load_rule(path: Path | None = None) -> tuple[ServicePortRule, str, str]:
     """Return ``(rule, exact text, sha256 of the text)``."""
     path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
-    text = path.read_text(encoding='utf-8')
+    text = path.read_bytes().decode('utf-8')
     return parse_rule(text), text, hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def parse_v3_rule(text: str) -> dict[str, Any]:
+    expected = {'order': list(V3_ORDER), 'preferred_ports': 'named_ports_at_or_above_1024_per_protocol',
+                'tiers': [list(tier) for tier in V3_RULE.tiers]}
+    if yaml.safe_load(text) != {'service_port': expected}:
+        raise ValueError('invalid port-composition-v3 service port rule')
+    return expected
+
+
+def load_v3_rule() -> dict[str, Any]:
+    text = V3_CONFIG_PATH.read_bytes().decode('utf-8')
+    return {'path': 'configs/port-composition-v3.yaml', 'text': text,
+            'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(), 'rule': parse_v3_rule(text)}
 
 
 def _tier_index(ports: np.ndarray, rule: ServicePortRule) -> np.ndarray:
@@ -122,7 +169,8 @@ def _tier_index(ports: np.ndarray, rule: ServicePortRule) -> np.ndarray:
 
 
 def classify(port_a, port_b, rule: ServicePortRule = DEFAULT_RULE,
-             syn_receiver_side=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+             syn_receiver_side=None, *, protocol=None,
+             class_lookup: PortClassLookup | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vectorized rule. Return ``(service_port, side, basis)`` arrays.
 
     ``syn_receiver_side`` (optional) gives per flow :data:`SIDE_A` or
@@ -130,7 +178,8 @@ def classify(port_a, port_b, rule: ServicePortRule = DEFAULT_RULE,
     else :data:`SIDE_NONE`. The caller is responsible for supplying it only for
     TCP. ``side`` is :data:`SIDE_A`, :data:`SIDE_B`, :data:`SIDE_EQUAL` or
     :data:`SIDE_NONE` (undetermined, service port :data:`NO_PORT`); ``basis``
-    indexes :data:`BASES`.
+    indexes :data:`BASES`. Supplying the named class lookup and transport
+    protocols selects the improved rule.
     """
     a = np.asarray(port_a, dtype=np.int64)
     b = np.asarray(port_b, dtype=np.int64)
@@ -144,6 +193,8 @@ def classify(port_a, port_b, rule: ServicePortRule = DEFAULT_RULE,
         syn = np.asarray(syn_receiver_side, dtype=np.int8)
         if syn.shape != a.shape or not np.isin(syn, [SIDE_A, SIDE_B, SIDE_NONE]).all():
             raise ValueError('syn_receiver_side must be SIDE_A, SIDE_B or SIDE_NONE per flow')
+    if class_lookup is not None:
+        return _classify_v3(a, b, syn, protocol, class_lookup)
     preferred = np.array(rule.preferred_ports, dtype=np.int64)
     pref_a, pref_b = np.isin(a, preferred), np.isin(b, preferred)
     tier_a, tier_b = _tier_index(a, rule), _tier_index(b, rule)
@@ -164,6 +215,30 @@ def classify(port_a, port_b, rule: ServicePortRule = DEFAULT_RULE,
     basis = np.select([equal, by_preference, by_tier, by_syn, by_number],
                       [BASIS_EQUAL, BASIS_PREFERRED, BASIS_TIER, BASIS_SYN_RECEIVER, BASIS_LOWER_IN_TIER],
                       BASIS_UNDETERMINED).astype(np.int8)
+    return service, side, basis
+
+
+def _classify_v3(a, b, syn, protocol, lookup: PortClassLookup):
+    protocol = np.asarray(protocol)
+    if protocol.shape != a.shape or not ((protocol == 6) | (protocol == 17)).all():
+        raise ValueError('improved service port inference requires TCP/UDP protocol numbers per flow')
+    class_a, class_b = lookup.direct(protocol, a), lookup.direct(protocol, b)
+    known_a, known_b = class_a != NO_CLASS, class_b != NO_CLASS
+    one_known = known_a != known_b
+    tier_a, tier_b = _tier_index(a, V3_RULE), _tier_index(b, V3_RULE)
+    equal = a == b
+    by_syn = (protocol == 6) & (syn != SIDE_NONE)
+    by_preference = one_known & (a > WELLKNOWN_MAX) & (b > WELLKNOWN_MAX)
+    basis = np.select(
+        [equal, by_syn, by_preference, tier_a != tier_b, one_known, known_a & (class_a == class_b)],
+        [BASIS_EQUAL, BASIS_SYN_RECEIVER, BASIS_PREFERRED, BASIS_TIER, BASIS_CLASS_MATCH, BASIS_SAME_CLASS],
+        BASIS_UNDETERMINED).astype(np.int8)
+    choose_a = ((basis == BASIS_SYN_RECEIVER) & (syn == SIDE_A)
+                | ((basis == BASIS_PREFERRED) | (basis == BASIS_CLASS_MATCH)) & known_a
+                | (basis == BASIS_TIER) & (tier_a < tier_b))
+    no_port = (basis == BASIS_SAME_CLASS) | (basis == BASIS_UNDETERMINED)
+    side = np.select([equal, no_port, choose_a], [SIDE_EQUAL, SIDE_NONE, SIDE_A], SIDE_B).astype(np.int8)
+    service = np.select([no_port, choose_a | equal], [NO_PORT, a], b)
     return service, side, basis
 
 

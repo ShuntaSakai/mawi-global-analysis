@@ -82,6 +82,55 @@ def test_rule_is_symmetric_and_vectorized():
             (port, int(side1[i]), service_port.BASES[basis1[i]])
 
 
+@pytest.mark.parametrize('protocol,a,b,syn,port,basis,class_only', [
+    (6, 1433, 60000, B_, 60000, 'syn_receiver', ''),
+    (6, 443, 60000, B_, 60000, 'syn_receiver', ''),
+    (6, 443, 443, B_, 443, 'equal', ''),
+    (6, 1433, 30000, NONE, 1433, 'preferred', ''),
+    (17, 1433, 30000, NONE, None, 'undetermined', ''),
+    (17, 5353, 30000, NONE, 5353, 'preferred', ''),
+    (17, 51820, 40000, NONE, 51820, 'preferred', ''),
+    (6, 51820, 40000, NONE, 40000, 'tier', ''),
+    (6, 5353, 30000, NONE, None, 'undetermined', ''),
+    (6, 80, 800, NONE, 80, 'class_match', ''),
+    (6, 80, 443, NONE, None, 'same_class', 'web'),
+    (17, 853, 53, NONE, None, 'same_class', 'dns'),
+    (6, 3306, 5432, NONE, None, 'same_class', 'database'),
+    (6, 80, 53, NONE, None, 'undetermined', ''),
+    (17, 1433, 60000, NONE, 1433, 'tier', ''),
+    (17, 1433, 60000, B_, 1433, 'tier', ''),
+])
+def test_improved_rule_order_and_endpoint_symmetry(protocol, a, b, syn, port, basis, class_only):
+    from mawi_global_analysis.traffic_class.analysis import load_rule
+
+    lookup = load_rule()[0].port_lookup()
+    chosen = service_port.NO_PORT if port is None else port
+    other_syn = {A_: B_, B_: A_, NONE: NONE}[syn]
+    for first, second, receiver in ((a, b, syn), (b, a, other_syn)):
+        ports, sides, bases = service_port.classify(
+            [first], [second], syn_receiver_side=[receiver], protocol=[protocol], class_lookup=lookup)
+        assert (ports[0], service_port.BASES[bases[0]]) == (chosen, basis)
+        if port is None:
+            assert sides[0] == NONE
+        class_id = lookup.class_only([protocol], [first], bases)[0]
+        assert (lookup.order[class_id] if class_id >= 0 else '') == class_only
+
+
+def test_improved_priority_ports_come_from_named_protocol_assignments():
+    from mawi_global_analysis.traffic_class.analysis import load_rule, parse_rule
+
+    rule, raw, _, _ = load_rule()
+    assert [sum(len(ports[p]) for _, ports in rule.classes) for p in ('tcp', 'udp')] == [37, 15]
+    assert len(rule.order) == 13
+    lookup = rule.port_lookup()
+    assert lookup.preferred_ports(6) == (
+        1194, 1433, 1521, 1723, 3306, 3389, 3478, 5060, 5061, 5349, 5432, 5900, 6379,
+        8080, 8443, 11211, 27017)
+    assert lookup.preferred_ports(17) == (1194, 1701, 3389, 3478, 4500, 5060, 5061, 5349, 5353, 51820)
+    custom = parse_rule(raw.replace('udp: [53, 853, 5353]', 'udp: [53, 853, 55000]')).port_lookup()
+    assert 55000 in custom.preferred_ports(17) and 5353 not in custom.preferred_ports(17)
+
+
 def test_rule_config_is_loaded_and_validated(tmp_path):
     rule, text, digest = service_port.load_rule()
     assert rule == service_port.DEFAULT_RULE
@@ -185,7 +234,7 @@ def _save_run(root, dataset, flow_specs, prefixes):
     return root, run / 'run_manifest.json', tables
 
 
-def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fixture'):
+def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fixture', flow_specs=FLOWS):
     """Random-like run: only prefixes.csv and native membership with sha256."""
     import ipaddress
     run = root / 'results' / dataset / name
@@ -195,7 +244,7 @@ def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fix
     edges = []
     for prefix in prefixes:
         net = ipaddress.ip_network(prefix)
-        for i, (src, _, dst, *_rest) in enumerate(FLOWS):
+        for i, (src, _, dst, *_rest) in enumerate(flow_specs):
             if ':' not in src and (ipaddress.ip_address(src) in net or ipaddress.ip_address(dst) in net):
                 edges.append((f'f{i}', 'native', prefix, True, False))
     membership = pd.DataFrame(edges, columns=['flow_id', 'analysis_scope', 'analysis_prefix',

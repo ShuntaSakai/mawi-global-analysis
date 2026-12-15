@@ -213,19 +213,36 @@ from that port and endpoint membership; it is a rule label, not an observed role
 TCP SYN facts use only `initial_syn_receiver_*`. Schema `port-composition-v2`
 replaced the v1 same-tier smaller-port choice; v1 and v2 outputs are not comparable.
 
+`port-composition-v3` binds the exact traffic-class table at inference time.
+The rule is equal ports, observed plain TCP SYN receiver, exactly one named
+port when both are at least 1024, lower tier, exactly one named port in either
+endpoint, same named class, then undetermined. Named matches use the flow's
+transport protocol. A same-class result exports `class_only` and leaves
+`service_port` blank without assigning a client or server. V3 verifies saved
+KS frequencies and original statistics when a KS bundle is supplied. The
+legacy v2 rule and bundle consumers remain available.
+
 ## Traffic classes (native prefixes)
 
 Traffic classes are labels from a hand-curated (protocol, service_port) table in
 `configs/traffic-classes.yaml` (first listed class; otherwise other_wellknown up to
-`wellknown_max`, other_registered, or undetermined without a service port), not the
-IANA registry. Shares include undetermined flows in the denominator. The dominant
+`wellknown_max`, other_registered, or undetermined without a service port or
+`class_only`). IANA registrations are display metadata. Shares include
+undetermined flows in the denominator. The dominant
 class needs `dominant_min_share`, else `mixed`. `many_ports_syn` is a prefix-level
 observed-pattern marker with configurable thresholds (distinct keys, top key share,
 prefix-side SYN sender share, one-packet share); it states no intent and does not
 change the class composition. Classification reads only a hash-verified
-port-composition-v2 bundle and the KS bundle it was matched to. Phase 1 adds
+port-composition-v2 or v3 bundle and the KS bundle it was matched to. Phase 1 adds
 `realtime`, `file_transfer`, and `database` as service candidates inferred from
 the saved protocol and service port. Service candidates do not identify the
 actual application protocol. Additional communication behavior analysis is a
 separate future phase. See [the traffic class guide](../guide/traffic-class.md)
 and [the port composition guide](../guide/port-composition.md).
+
+Compare A (45 assignments, v2), B (52 assignments, v2), and C (52 assignments,
+v3) against the same saved canonical population. B reuses the saved v2 port
+layout. C reads the canonical CSV. Its optional Overall comparison applies
+both rules to every canonical IPv4 TCP/UDP flow, with the same 52 assignments
+on both sides. The transition counts use canonical flow, packet and byte
+totals and must reconcile with the respective B and C class totals.
