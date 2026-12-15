@@ -206,8 +206,57 @@ CAIDAでは `R` と各bundleのパスを実際のCAIDA出力に置き換え、�
   ない場合に使い、明記された未割当・予約済みと、割当を判断できない記録や記載のないポートを
   区別する。複数の記録で割当状況が一致しない場合は「その他・登録情報不明」と表示する。
   IANAの情報は通信クラスの構成比に影響しない。
-- `undetermined` はサービスポート空欄のTCP・UDP別件数。両端のポートは `composition.csv` に
-  保存されていないため復元できない。観測されたポート0は他の明示された番号と同様に扱う。
+- `undetermined` はサービスポート空欄の TCP・UDP 別件数。Overall の両端ポートを調べる場合は、
+  canonical `flows.csv` を使う以下の追加診断を実行する。
+
+### Overall の `undetermined` 診断と UDP/3389 の比較
+
+修正後の表では UDP/3389 を `remote` に分類する。保存済みのポート構成と対応する KS を使って
+`classify` を再実行し、修正後の分類を新しいディレクトリに出す。既存の13クラスの出力が修正前の比較対象になる。
+次の例は通信量基準を使う。再描画時に他の選定方式も表示する場合は、修正後の分類と対応するポート構成を
+`--input` と `--composition` に追加する。診断はデータセットごとに1回実行する。
+
+```bash
+R=results/202604081400
+S=agurim-ipv4-tcp-udp-v4
+COMP="$R/port-composition-$S"
+BEFORE="$R/traffic-class-$S-classes-v2"
+AFTER="$R/traffic-class-$S-classes-udp3389"
+AUDIT="$R/traffic-class-undetermined-udp3389"
+IANA=data/iana/service-names-port-numbers-2026-12-10.csv
+
+uv run python -m mawi_global_analysis.traffic_class classify \
+  --composition "$COMP" --ks-bundle "$R/flow-size-ks-$S" --output "$AFTER"
+
+uv run python -m mawi_global_analysis.traffic_class audit-undetermined \
+  --before "$BEFORE" --after "$AFTER" --composition "$COMP" \
+  --iana-registry "$IANA" --output "$AUDIT"
+
+uv run python -m mawi_global_analysis.traffic_class render \
+  --input "$AFTER" --composition "$COMP" --iana-registry "$IANA" \
+  --undetermined-audit "$AUDIT" --output "$R/traffic-class-figures-port-details-udp3389"
+```
+
+診断はポート構成のマニフェストが記録した canonical CSV を読む。記録が相対パスの場合は `--root`（既定はカレントディレクトリ）を基準にする。ファイルを移動した場合は `--flows` でパスを指定する。
+記録済み SHA-256 があれば内容を照合し、旧出力ではサイズと更新時刻を照合する。今回観測した SHA-256 は
+診断の `summary.json` に記録する。CSV は `--chunksize`（既定50万行）単位で読み、ポート組集計には
+出力先と同じファイルシステム上の一時 SQLite を使う。診断は既存のサービスポート判定を適用した Overall の
+IPv4 TCP/UDP のみを対象とする。修正前後の13クラス合計と各クラス、変更前後の `undetermined`、診断の
+TCP/UDP 別合計を、保存済みのポート構成と照合してから公開する。
+
+| ファイル | 内容 |
+| --- | --- |
+| `undetermined_summary.csv` | TCP/UDP × 5区分のフロー数・パケット数・バイト数。片方のみ既知、両端同一クラス、両端異なるクラス、両端とも対応表外で0〜1023を含む、その他 |
+| `undetermined_port_pairs.csv` | 全ポート組の件数、クラス候補、反対プロトコルの参考クラス、IANA 登録名。小さいポート番号を A とする |
+| `undetermined_top20.csv` | TCP/UDP 別の3指標それぞれの上位20組。同数はポート番号の昇順 |
+| `tcp_only_iana.csv` | 修正前の表で同じ番号が UDP に定義されていなかった25件の IANA 照合。同一サービスは TCP と UDP の割当済みサービス名の共通部分で判断 |
+| `summary.json` | 入力・出力のハッシュ、照合結果、UDP/3389 の移動件数 |
+
+`dashboard.html` の `undetermined` 欄で、既存の集計指標から上位ポート組の並び順と割合の分子・分母を切り替えられる。
+5区分と上位組の割合に使う分母は、同じ指標での TCP/UDP 合算の `undetermined` 全体と Overall 全体。
+「対応表外の観測ポート」では上位外のポートも検索できる。たとえば UDP/80 の IANA 名 `http` と TCP/80 の
+`web` を参考情報として表示する。クラス候補は通信クラス構成に反映されない。Prefix 選択時は当該 Prefix の
+TCP/UDP 別件数が出る。`--undetermined-audit` なしでも従来の bundle を描画できる。
 
 ## Phase 2 のフローサイズ分布
 

@@ -124,7 +124,11 @@ class BatchServicePorts:
 
 def classify_batch_service_ports(batch: FlowBatch, rule: ServicePortRule) -> BatchServicePorts:
     """Validate endpoint facts and select one service port per KS flow."""
-    frame = batch.frame
+    return classify_flow_service_ports(batch.frame, rule)
+
+
+def classify_flow_service_ports(frame: pd.DataFrame, rule: ServicePortRule) -> BatchServicePorts:
+    """Infer service ports from canonical IPv4 TCP/UDP rows with validated protocols."""
     protocol = frame.protocol.astype(np.int64).to_numpy()  # validated 6/17 by analyze_run
     sport = _integers(frame.src_port, 'flows.src_port').to_numpy(np.int64)
     dport = _integers(frame.dst_port, 'flows.dst_port').to_numpy(np.int64)

@@ -69,6 +69,17 @@ def _overall_provenance(manifest: dict, path: Path) -> dict:
     return source
 
 
+def _canonical_identity(provenance: dict) -> dict:
+    """Use the saved flow hash, or the legacy snapshot's size and mtime."""
+    try:
+        flows = provenance['source_artifacts']['flows']
+        checksum = flows['recorded_sha256']
+        state = provenance['source_file_state']['flows'] if checksum is None else None
+        return {'row_count': flows['row_count'], 'recorded_sha256': checksum, 'legacy_file_state': state}
+    except KeyError as error:
+        raise ValueError(f'missing canonical flow provenance: {error}') from error
+
+
 def _counts(row: dict) -> tuple[int, int, int]:
     values = [row[name] for name in COUNTS]
     if any(not isinstance(value, str) or not value.isascii() or not value.isdecimal() for value in values):
@@ -104,8 +115,9 @@ def _expected_counts(frame, identity, prefixes, path, classes=None) -> dict:
     return expected
 
 
-def _read_ports(path: Path, identity: tuple, prefixes: list[str]) -> dict:
-    targets = {prefix: {} for prefix in prefixes}
+def _read_ports(path: Path, identity: tuple, prefixes: list[str], *, overall_only: bool = False) -> dict:
+    known_prefixes = set(prefixes)
+    targets = {prefix: {} for prefix in ([OVERALL] if overall_only else prefixes)}
     with path.open(newline='', encoding='utf-8-sig') as stream:
         # Project the required fields once so each streamed row avoids a dictionary of unused fields.
         reader = csv.reader(stream, strict=True)
@@ -117,8 +129,10 @@ def _read_ports(path: Path, identity: tuple, prefixes: list[str]) -> dict:
                 raise ValueError(f'{path}:{reader.line_num}: wrong number of CSV fields')
             dataset, run, selection, method, prefix, protocol, port_text, role, *counts = (
                 row[index] for index in indexes)
-            if (dataset, run, selection, method) != identity or prefix not in targets:
+            if (dataset, run, selection, method) != identity or prefix not in known_prefixes:
                 raise ValueError(f'{path}:{reader.line_num}: row identifiers do not match the bundle: {prefix}')
+            if prefix not in targets:
+                continue
             if protocol not in PROTOCOLS or (role != '' if prefix == OVERALL else role not in ROLES):
                 raise ValueError(f'{path}:{reader.line_num}: invalid protocol or prefix_role')
             port = None
@@ -134,7 +148,8 @@ def _read_ports(path: Path, identity: tuple, prefixes: list[str]) -> dict:
 
 
 def build_port_details(bundles: list[dict], compositions: list[Path],
-                       registry_path: Path | None = None) -> tuple[dict, dict]:
+                       registry_path: Path | None = None, *,
+                       undetermined_audit: Path | None = None) -> tuple[dict, dict]:
     """Return embedded data and render provenance, after all integer cross-checks pass."""
     if len(compositions) != len(bundles):
         raise ValueError('port details require one --composition for each --input')
@@ -176,6 +191,8 @@ def build_port_details(bundles: list[dict], compositions: list[Path],
         if digest != recorded.get('summary_sha256'):
             raise ValueError(f'{path}: port-composition summary.json sha256 differs from traffic-class input')
         source = _overall_provenance(manifest, path)
+        if undetermined_audit is not None:
+            source['canonical_flows'] = _canonical_identity(manifest['provenance'])
         if shared_source is None:
             shared_source = source
         for field, value in source.items():
@@ -238,6 +255,16 @@ def build_port_details(bundles: list[dict], compositions: list[Path],
                        'summary_sha256': digest,
                        'composition_sha256': manifest['files']['composition.csv']['sha256']})
 
-    return ({'classes': list(rule.order), 'prefixes': method_prefixes, 'targets': targets,
-             'ports': ports, 'registrations': registrations},
-            {'compositions': inputs, 'class_rule_sha256': first['sha256'], 'iana_registry': registry.provenance})
+    details = {'classes': list(rule.order), 'prefixes': method_prefixes, 'targets': targets,
+               'ports': ports, 'registrations': registrations}
+    provenance = {'compositions': inputs, 'class_rule_sha256': first['sha256'], 'iana_registry': registry.provenance}
+    if undetermined_audit is not None:
+        from .undetermined import dashboard_audit
+
+        dataset, run, *_ = _identity(bundles[0]['summary'])
+        try:
+            details['undetermined'], provenance['undetermined_audit'] = dashboard_audit(
+                undetermined_audit, dataset, run, first['sha256'], shared_source, shared_overall)
+        except (KeyError, csv.Error) as error:
+            raise ValueError(f'invalid undetermined audit: {error}') from error
+    return details, provenance

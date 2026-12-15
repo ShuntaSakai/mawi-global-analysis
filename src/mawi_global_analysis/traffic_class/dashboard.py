@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from urllib.parse import quote
 
 from mawi_global_analysis.flow_size_ks.analysis import OVERALL
 from mawi_global_analysis.flow_size_ks.figure import resolve_font
@@ -320,7 +321,7 @@ showFigure(); draw();
 
 def render_all(inputs: list[Path], output: Path, *, font: str | None = None, font_file: Path | None = None,
                dpi: int = 300, compositions: list[Path] | None = None,
-               iana_registry: Path | None = None) -> Path:
+               iana_registry: Path | None = None, undetermined_audit: Path | None = None) -> Path:
     bundles = [load_bundle(path) for path in inputs]
     _check_inputs(bundles)
     target = Path(output).expanduser()
@@ -331,10 +332,18 @@ def render_all(inputs: list[Path], output: Path, *, font: str | None = None, fon
         raise FileNotFoundError(f'parent directory does not exist: {target.parent}')
     details, details_provenance = None, {}
     if compositions is not None:
-        details, provenance = build_port_details(bundles, compositions, iana_registry)
+        details, provenance = build_port_details(bundles, compositions, iana_registry,
+                                                 undetermined_audit=undetermined_audit)
         details.update(dataset=bundles[0]['summary']['dataset_id'], methods=[
             b['summary']['selection_method'] for b in bundles], registry=provenance['iana_registry'])
+        if undetermined_audit is not None:
+            from .undetermined import PAIRS_CSV
+
+            pairs = undetermined_audit.expanduser().resolve() / PAIRS_CSV
+            details['undetermined']['pairs_csv'] = quote(os.path.relpath(pairs, start=target))
         details_provenance['port_details'] = provenance
+    elif undetermined_audit is not None:
+        raise ValueError('--undetermined-audit requires --composition')
     elif iana_registry is not None:
         raise ValueError('--iana-registry requires --composition')
     family = resolve_font(font, font_file)

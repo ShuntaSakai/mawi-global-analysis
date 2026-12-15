@@ -23,6 +23,11 @@
     undetermined: 'サービスポート判定不能',
   };
   const fallback = new Set(['other_wellknown', 'other_registered']);
+  const categoryLabels = {
+    one_known: '片方だけが既知クラス', same_class: '両端が同一の既知クラス',
+    different_classes: '両端が異なる既知クラス', well_known: '既知クラスなし・Well-known を含む',
+    other: 'その他',
+  };
   const userStatuses = ['assigned', 'unassigned', 'reserved', 'other'];
   const openPanels = new Set();
   const registrations = data.registrations.map(([tier, status, records]) => ({
@@ -131,13 +136,39 @@
     return rows.slice().sort(byMetric(column)).map((row, i) => ({row, rank: i + 1}));
   }
 
+  function matches(fields, query) {
+    const text = fields.join(' ').toLowerCase();
+    return query.every(term => text.includes(term));
+  }
+
   function table(parent, entries, column, query, ranking = false) {
-    const rows = query.length ? entries.filter(({row}) => {
-      const text = [row.protocol, row.port ?? '判定不能', ...row.registration.names].join(' ').toLowerCase();
-      return query.every(term => text.includes(term));
-    }) : entries;
+    const rows = query.length ? entries.filter(({row}) =>
+      matches([row.protocol, row.port ?? '判定不能', ...row.registration.names], query)) : entries;
+    const headings = ['順位', 'Protocol', 'Service port', 'IANA登録サービス名',
+      ...(ranking ? ['通信クラス'] : ['IANAサービス説明', 'ポート区分', '割当状況']),
+      'フロー数', 'パケット数', 'バイト数', ...(ranking ? [] : ['クラス内割合']), '対象全体割合'];
+    pagedTable(parent, rows, headings, ({row, rank}, cell) => {
+      cell(rank);
+      cell(row.protocol.toUpperCase(), 'text');
+      cell(row.port ?? '—');
+      const {tier, status, names, descriptions} = row.registration;
+      cell(names.join('\n') || '—', 'text');
+      if (ranking) {
+        cell(data.classes[row.cls], 'text');
+      } else {
+        cell(descriptions.join('\n') || '—', 'text');
+        cell(tierLabels[tier], 'text');
+        cell(statusLabels[status], 'text');
+      }
+      for (const count of row.counts) cell(count.toLocaleString('ja-JP'));
+      if (!ranking) cell(percentLabel(row.counts[column], totals[row.cls][column]));
+      cell(percentLabel(row.counts[column], targetCounts[column]));
+    }, entries.length);
+  }
+
+  function pagedTable(parent, rows, headings, renderRow, unfilteredCount = rows.length) {
     if (!rows.length) {
-      element('p', parent, entries.length ? '検索に一致する行がありません。' : '観測された行がありません。')
+      element('p', parent, unfilteredCount ? '検索に一致する行がありません。' : '観測された行がありません。')
         .className = 'note';
       return;
     }
@@ -146,9 +177,6 @@
     scroll.className = 'port-table-scroll';
     const grid = element('table', scroll);
     const head = grid.createTHead().insertRow();
-    const headings = ['順位', 'Protocol', 'Service port', 'IANA登録サービス名',
-      ...(ranking ? ['通信クラス'] : ['IANAサービス説明', 'ポート区分', '割当状況']),
-      'フロー数', 'パケット数', 'バイト数', ...(ranking ? [] : ['クラス内割合']), '対象全体割合'];
     for (const title of headings) element('th', head, title).scope = 'col';
     const body = grid.createTBody();
     const controls = element('div', parent);
@@ -159,26 +187,11 @@
       const start = page * pageSize;
       const end = Math.min(start + pageSize, rows.length);
       body.replaceChildren();
-      for (const {row, rank} of rows.slice(start, end)) {
+      for (const row of rows.slice(start, end)) {
         const tr = body.insertRow();
-        const cell = (value, type = 'number') => {
+        renderRow(row, (value, type = 'number') => {
           element('td', tr, value).className = 'port-' + type;
-        };
-        cell(rank);
-        cell(row.protocol.toUpperCase(), 'text');
-        cell(row.port ?? '—');
-        const {tier, status, names, descriptions} = row.registration;
-        cell(names.join('\n') || '—', 'text');
-        if (ranking) {
-          cell(data.classes[row.cls], 'text');
-        } else {
-          cell(descriptions.join('\n') || '—', 'text');
-          cell(tierLabels[tier], 'text');
-          cell(statusLabels[status], 'text');
-        }
-        for (const count of row.counts) cell(count.toLocaleString('ja-JP'));
-        if (!ranking) cell(percentLabel(row.counts[column], totals[row.cls][column]));
-        cell(percentLabel(row.counts[column], targetCounts[column]));
+        });
       }
       previous.disabled = page === 0;
       next.disabled = end === rows.length;
@@ -190,6 +203,57 @@
     pageLabel.setAttribute('aria-live', 'polite');
     const next = button(controls, '次の10件', () => { page++; refresh(); });
     refresh();
+  }
+
+  function undeterminedAudit(parent, cls, column, query) {
+    const audit = data.undetermined;
+    element('h4', parent, '既知クラスへの分類可能性');
+    element('p', parent, '候補は観測されたポートに基づく調査用の情報です。').className = 'note';
+    const labels = ['フロー数', 'パケット数', 'バイト数'];
+    const shareHeadings = ['判定不能全体に占める割合', 'Overall に占める割合'];
+    const countsByCategory = Object.fromEntries(Object.keys(categoryLabels).map(key => [key, {}]));
+    for (const [key, protocol, ...counts] of audit.categories) countsByCategory[key][protocol] = counts.map(BigInt);
+    const shares = (cell, count) => {
+      cell(percentLabel(count, totals[cls][column]));
+      cell(percentLabel(count, targetCounts[column]));
+    };
+    const countCells = (cell, counts) => counts.forEach(count => cell(count.toLocaleString('ja-JP')));
+    pagedTable(parent, Object.entries(countsByCategory), ['区分', ...labels.map(label => `TCP ${label}`),
+      ...labels.map(label => `UDP ${label}`), ...shareHeadings], ([key, {tcp, udp}], cell) => {
+      cell(categoryLabels[key], 'text');
+      countCells(cell, tcp);
+      countCells(cell, udp);
+      shares(cell, tcp[column] + udp[column]);
+    });
+
+    for (const [protocol, entries] of Object.entries(audit.ranked[metricNames[column]])) {
+      element('h4', parent, `${protocol.toUpperCase()} の上位20ポート組（${labels[column]}順）`);
+      const rows = entries.map((row, index) => [row, index + 1]).filter(([row]) => matches(row.slice(0, 8), query));
+      pagedTable(parent, rows, ['順位', 'ポート A', 'ポート B', 'A のクラス候補', 'B のクラス候補',
+        '区分', 'A の IANA 登録名', 'B の IANA 登録名', ...labels, ...shareHeadings], ([row, rank], cell) => {
+        const [, a, b, classA, classB, category, ianaA, ianaB, ...values] = row;
+        cell(rank);
+        cell(a);
+        cell(b);
+        for (const value of [classA, classB, categoryLabels[category], ianaA, ianaB]) cell(value || '—', 'text');
+        const counts = values.map(BigInt);
+        countCells(cell, counts);
+        shares(cell, counts[column]);
+      }, entries.length);
+    }
+
+    element('h4', parent, '対応表外の観測ポート');
+    const ports = audit.reference_ports.filter(row => matches(row, query));
+    pagedTable(parent, ports, ['Protocol', 'ポート', '反対プロトコルのクラス（参考）', 'IANA 登録名'],
+      ([protocol, port, candidate, iana], cell) => {
+        cell(protocol.toUpperCase(), 'text');
+        cell(port);
+        cell(candidate || '—', 'text');
+        cell(iana || '—', 'text');
+      }, audit.reference_ports.length);
+    const retrieved = audit.iana_registry?.retrieved_at;
+    if (retrieved) element('p', parent, `追加診断の IANA 登録簿取得日時 ${retrieved}`).className = 'note';
+    element('a', parent, '全ポート組の集計 CSV').href = audit.pairs_csv;
   }
 
   function registeredGroups(parent, entries, column, query, cls) {
@@ -228,8 +292,11 @@
       .className = 'note';
     for (const [cls, name] of data.classes.entries()) {
       panel(results, 'class-' + name, name, body => {
-        if (name === 'undetermined') {
-          element('p', body, '元の通信構成CSVではサービスポートが空欄で、両端のポート番号も保存されていないため、TCP・UDP別の判定不能件数のみ表示します。').className = 'note';
+        const showAudit = name === 'undetermined' && targetIndex === 0 && data.undetermined;
+        if (name === 'undetermined' && !showAudit) {
+          const note = targetIndex === 0 ? '追加診断データがないため、TCP・UDP別の判定不能件数を表示します。'
+            : '追加診断は Overall のみです。この Prefix の TCP・UDP別の判定不能件数を表示します。';
+          element('p', body, note).className = 'note';
         }
         const entries = ranked(classRows[cls], column);
         if (name === 'other_registered' && entries.length) {
@@ -237,6 +304,7 @@
         } else {
           table(body, entries, column, query);
         }
+        if (showAudit) undeterminedAudit(body, cls, column, query);
       }, [totals[cls][column], targetCounts[column]]);
     }
     element('h3', results, '未分類ポートランキング');

@@ -104,7 +104,8 @@ def test_added_port_assignments_are_the_only_rule_changes(tmp_path):
             if before != after:
                 changed[protocol, port] = after
         assert current.classify(protocol, None) == legacy.classify(protocol, None) == 'undetermined'
-    assert changed == {key: name for name, keys in NEW_CLASSES.items() for key in keys}
+    expected = {key: name for name, keys in NEW_CLASSES.items() for key in keys}
+    assert changed == expected | {('udp', 3389): 'remote'}
     with pytest.raises(ValueError, match='tcp/3478 is listed in both realtime and file_transfer'):
         analysis.parse_rule(text.replace('tcp: [20, 21, 139, 445, 873]', 'tcp: [20, 21, 139, 445, 873, 3478]'))
 
