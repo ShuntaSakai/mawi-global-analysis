@@ -332,9 +332,9 @@ def test_reclassify_saved_bundles_and_render_old_and_new_port_details(tmp_path, 
 def test_render_figures_and_dashboard_through_cli(saved, tmp_path, font, capsys):  # noqa: F811
     _selection_run(saved[0])
     main_pc, main_ks = _bundles(saved, tmp_path)
-    random_pc, random_ks = _bundles(saved, tmp_path, 'random', 'random-fixture', 'random24')
+    fixed_pc, fixed_ks = _bundles(saved, tmp_path, 'fixed', 'top24-fixture', 'fixed_fixture')
     outputs = []
-    for name, pc, ks in (('main', main_pc, main_ks), ('random', random_pc, random_ks)):
+    for name, pc, ks in (('main', main_pc, main_ks), ('fixed', fixed_pc, fixed_ks)):
         out = tmp_path / f'tc-{name}'
         assert main(['classify', '--composition', str(pc), '--ks-bundle', str(ks), '--output', str(out)]) == 0
         outputs.append(out)
@@ -343,12 +343,12 @@ def test_render_figures_and_dashboard_through_cli(saved, tmp_path, font, capsys)
             '--font', font, '--dpi', '80']
     assert main(args) == 0
     names = {p.name for p in figures.iterdir()}
-    for method in ('volume', 'random24'):
+    for method in ('volume', 'fixed_fixture'):
         assert {f'heatmap_{method}.pdf', f'heatmap_{method}.png',
                 f'stacked_{method}.pdf', f'stacked_{method}.png'} <= names
     html = (figures / 'dashboard.html').read_text()
     data = json.loads(html.split('const DATA = ', 1)[1].split(';\n', 1)[0])
-    assert data['methods'] == ['volume', 'random24']
+    assert data['methods'] == ['volume', 'fixed_fixture']
     assert 'port-detail-data' not in html
     assert {(p['method'], p['prefix']) for p in data['points']} == {(0, A), (0, B), (1, SEL)}
     # Selectable scatter axes: the KS table's numeric columns plus the top-class share.

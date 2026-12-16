@@ -14,14 +14,14 @@ from mawi_global_analysis.config import load_config
 from mawi_global_analysis.flow_stage import run_flow_stage
 from mawi_global_analysis.models import InputContext
 from mawi_global_analysis.hashing import sha256_file
-from mawi_global_analysis.random_prefix_selection.run import run_random_selection
+from mawi_global_analysis.ranked_prefix_selection.run import run_ranked_selections
 
 SIBLING=Path(__file__).resolve().parents[2]/'mawi-protocol-analysis'
 
 
 @pytest.fixture(scope='module')
 def source_runs(tmp_path_factory, compiled_two):
-    root = tmp_path_factory.mktemp('random-sources')
+    root = tmp_path_factory.mktemp('ranked-sources')
     rows = []
     for i in range(18):
         for j in range(10):
@@ -54,25 +54,31 @@ def source_runs(tmp_path_factory, compiled_two):
     return root, flows
 
 
-def test_actual_downstream_reads_all_three_ledgers(source_runs, tmp_path):
+def test_actual_downstream_reads_all_four_ledgers(source_runs, tmp_path):
     if not (SIBLING/'src/mawi_protocol_analysis/prefixes.py').is_file():
         pytest.skip('actual sibling repository unavailable; compatibility not verified here')
     root,flows=source_runs
     assert (root/'synthetic.pcap').is_file(), 'synthetic source PCAP must bind actual bytes'
-    random=run_random_selection(root,'fixture','downstream',flows)
+    ranked = run_ranked_selections(root, 'fixture', {'flow': 'top-flow', 'packet': 'top-packet'}, flows)
     env={**os.environ,'PYTHONPATH':str(SIBLING/'src'),'PYTHONDONTWRITEBYTECODE':'1'}
-    for mode,count,manifest in [('random',30,random),('flow',18,root/'results/fixture/flow/run_manifest.json'),('packet',15,root/'results/fixture/packet/run_manifest.json')]:
+    for mode,count,manifest in [
+            *((f'top-{mode}', 30, path) for mode, path in ranked.items()),
+            ('flow', 18, root/'results/fixture/flow/run_manifest.json'),
+            ('packet', 15, root/'results/fixture/packet/run_manifest.json')]:
         source=json.loads(manifest.read_text()); ledger=source['artifacts']['prefixes']['path']
         code='from pathlib import Path; from mawi_protocol_analysis.prefixes import load_prefixes; import sys; s=load_prefixes(Path(sys.argv[1]),int(sys.argv[2])); print(len(s.networks))'
         load=subprocess.run([sys.executable,'-c',code,ledger,str(count)],env=env,capture_output=True,text=True)
         assert load.returncode==0,load.stderr
         assert int(load.stdout)==count
+        if mode.startswith('top-'):
+            assert all(prefix.endswith('/24') for prefix in source['selection']['prefixes'])
         result=subprocess.run([sys.executable,'-m','mawi_protocol_analysis',str(root/'synthetic.pcap'),
             '--prefixes',ledger,'--selection-manifest',str(manifest),'--expected-prefix-count',str(count),
             '--output-root',str(tmp_path/mode)],env=env,capture_output=True,text=True)
         assert result.returncode==0,result.stderr
+    ranked_path = ranked['flow']
     # Downstream must refuse a different PCAP, even with the same valid ledger.
     changed=tmp_path/'changed.pcap'; raw=(root/'synthetic.pcap').read_bytes(); changed.write_bytes(raw[:24])
     result=subprocess.run([sys.executable,'-m','mawi_protocol_analysis',str(changed),'--prefixes',
-        str(random.parent/'prefixes.csv'),'--selection-manifest',str(random),'--expected-prefix-count','30','--output-root',str(tmp_path/'wrong')],env=env,capture_output=True,text=True)
+        str(ranked_path.parent/'prefixes.csv'),'--selection-manifest',str(ranked_path),'--expected-prefix-count','30','--output-root',str(tmp_path/'wrong')],env=env,capture_output=True,text=True)
     assert result.returncode!=0 and 'SHA-256' in result.stderr

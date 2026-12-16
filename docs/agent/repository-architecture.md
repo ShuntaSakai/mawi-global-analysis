@@ -28,6 +28,12 @@ flows and BPF-filtered Aguri artifacts that can be reused when their semantic
 identities match. Direct Prime and Two-stage derive selector input from the
 IPv4 TCP/UDP subset of canonical flows. A named run then writes interpretation artifacts such as scan labels,
 prefix ledgers, membership mappings, and a run manifest under `results/`.
+The ranked /24 CLI uses the saved no-timeout canonical CSV with its adjacent
+manifest. A single temporary SQLite population supports both independent top-30
+rankings and a shared membership scan. Each selection mode owns its own
+immutable run directory. The integrated dashboards consume independently
+verified bundles under four method identities.
+
 Separate aggregation CLIs (`flow_size_ks`, `port_composition`, `traffic_class`)
 load those artifacts to make aggregations and figures explicit rather than
 embedding figure-specific aggregation in the pipeline. The former notebooks,

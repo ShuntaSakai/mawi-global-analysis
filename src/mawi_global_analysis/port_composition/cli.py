@@ -24,7 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--ks-bundle', type=Path, default=None,
                            help='flow-size KS output to match (run, selection run and every total must agree)')
     aggregate.add_argument('--selection-method', required=True,
-                           help='label written to every row, e.g. volume, flow_count, random24')
+                           help='label written to every row, e.g. volume, flow_count, top24_flow, top24_packet')
     aggregate.add_argument('--rule', type=Path, default=None,
                            help='legacy service-port rule YAML (default configs/port-composition.yaml)')
     aggregate.add_argument('--class-rule', type=Path,

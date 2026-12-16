@@ -273,13 +273,13 @@ def test_cli_aggregate(saved, tmp_path):
 
 # ---------------------------------------------------------------- selection from another run
 
-RANDOM_24 = '203.0.113.0/24'
+TOP_24 = '203.0.113.0/24'
 
 
-def _selection_run(saved, name='random-fixture', prefixes=(RANDOM_24, P25), *,
-                   schema='random-prefix-selection-run-v1', status='success', dataset='fixture',
+def _selection_run(saved, name='top24-fixture', prefixes=(TOP_24, P25), *,
+                   schema='selection-fixture-v1', status='success', dataset='fixture',
                    edge_counts=None):
-    """Write a two-stage/Random-like run: only prefixes.csv and native membership are recorded."""
+    """Write a two-stage/ranked-like run: only prefixes.csv and native membership are recorded."""
     root = saved[0]
     run = root / 'results' / 'fixture' / name
     run.mkdir(parents=True)
@@ -321,19 +321,19 @@ def ipaddress_address(value):
 
 def test_selection_run_supplies_prefixes_and_main_run_supplies_overall(saved):
     _selection_run(saved)
-    result = _analyze(saved, selection_run='random-fixture')
+    result = _analyze(saved, selection_run='top24-fixture')
     baseline = _analyze(saved)
     assert result.overall == baseline.overall  # Overall is always the main run's
     by_prefix = {item.prefix: item for item in result.prefixes}
-    assert list(by_prefix) == [RANDOM_24, P25]  # selection-run order, not the main run's set
+    assert list(by_prefix) == [TOP_24, P25]  # selection-run order, not the main run's set
     # 203.0.113.0/24 holds f0 (dst), f1 (src) and f4 (both): sizes 1, 2, 100.
-    assert by_prefix[RANDOM_24].population.frequencies == {1: 1, 2: 1, 100: 1}
+    assert by_prefix[TOP_24].population.frequencies == {1: 1, 2: 1, 100: 1}
     assert by_prefix[P25].population.frequencies == {10: 1, 4: 1}
     assert by_prefix[P25].ks.distance == Fraction(2, 5)
     selection = result.provenance['selection_run']
-    assert selection['run_name'] == 'random-fixture'
-    assert selection['schema_version'] == 'random-prefix-selection-run-v1'
-    assert selection['selected_prefixes'] == [RANDOM_24, P25]
+    assert selection['run_name'] == 'top24-fixture'
+    assert selection['schema_version'] == 'selection-fixture-v1'
+    assert selection['selected_prefixes'] == [TOP_24, P25]
     assert selection['membership_flow_counts_match'] is True
     assert result.audit['selected_prefix_count'] == 2
 
@@ -343,13 +343,13 @@ def test_selection_run_prefix_ledger_hash_is_verified(saved):
     with (run / 'prefixes.csv').open('a') as stream:
         stream.write('192.0.2.0/24,True,native\n')
     with pytest.raises(ValueError, match='selection run prefixes: sha256 mismatch'):
-        _analyze(saved, selection_run='random-fixture')
+        _analyze(saved, selection_run='top24-fixture')
 
 
 def test_selection_run_membership_counts_must_match(saved):
-    _selection_run(saved, edge_counts={RANDOM_24: 2})
+    _selection_run(saved, edge_counts={TOP_24: 2})
     with pytest.raises(ValueError, match='selection run membership disagrees.*203.0.113.0/24'):
-        _analyze(saved, selection_run='random-fixture')
+        _analyze(saved, selection_run='top24-fixture')
 
 
 @pytest.mark.parametrize('kwargs,message', [
@@ -361,7 +361,7 @@ def test_selection_run_membership_counts_must_match(saved):
 def test_selection_run_is_validated(saved, kwargs, message):
     _selection_run(saved, **kwargs)
     with pytest.raises(ValueError, match=message):
-        _analyze(saved, selection_run='random-fixture')
+        _analyze(saved, selection_run='top24-fixture')
 
 
 def test_cli_aggregate_with_selection_run(saved, tmp_path):
@@ -374,7 +374,7 @@ def test_cli_aggregate_with_selection_run(saved, tmp_path):
     summary = json.loads((tmp_path / 'cli-selection' / 'summary.json').read_text())
     assert summary['provenance']['selection_run']['run_name'] == 'canonical-2stage-flow-fixture'
     stats = pd.read_csv(tmp_path / 'cli-selection' / 'prefix_stats.csv')
-    assert list(stats.prefix) == [RANDOM_24, P25]
+    assert list(stats.prefix) == [TOP_24, P25]
 
 
 def test_selected_native_24_uses_native_rows_only(saved):
@@ -483,19 +483,13 @@ def test_single_packet_distance_is_exact_and_matches_ks():
     assert single_packet_distance({2: 3, 5: 1}) == 1  # no 1-packet flow in Overall
 
 
-def test_random30_export_and_render_through_cli(tmp_path, font):
-    """Connect an actual Random selector run to the existing KS commands."""
-    from mawi_global_analysis.flow_size_ks.cli import main as ks_cli
-    from mawi_global_analysis.flow_size_ks.figure import build_figure, load_bundle
-    from mawi_global_analysis.random_prefix_selection.run import run_random_selection
-    from test_random_prefix_validation import make_canonical, population_rows
-    import matplotlib.pyplot as plt
+def build_ranked_baseline(root, dataset, rows=None):
+    from test_ranked_prefix_validation import make_canonical, population_rows
 
-    dataset = 'caida-20240718-190000-dira'
-    rows = population_rows()
-    flows = make_canonical(tmp_path, dataset, rows)
+    rows = population_rows() if rows is None else rows
+    flows = make_canonical(root, dataset, rows)
     flow_manifest = json.loads(flows.with_name('flow_manifest.json').read_text())
-    baseline = tmp_path / 'results' / dataset / 'baseline'
+    baseline = root / 'results' / dataset / 'baseline'
     baseline.mkdir(parents=True)
     config_path = ROOT / 'configs/baseline.yaml'
     text = config_path.read_text()
@@ -511,15 +505,28 @@ def test_random30_export_and_render_through_cli(tmp_path, font):
         dataset_id=dataset, status='success', input={'sha256': flow_manifest['input_sha256']},
         config={'text': text, 'hash': hashlib.sha256(text.encode()).hexdigest()}, artifacts=artifacts)))
 
-    name = 'random24-n30-s20260408'
-    random_manifest = run_random_selection(tmp_path, dataset, name, flows, chunksize=7)
-    ledger = pd.read_csv(random_manifest.parent / 'prefixes.csv')
+    return flows
+
+
+@pytest.mark.parametrize('mode', ['flow', 'packet'])
+def test_ranked30_export_and_render_through_cli(tmp_path, font, mode):
+    """Connect both actual ranked selections to the existing KS commands."""
+    from mawi_global_analysis.flow_size_ks.cli import main as ks_cli
+    from mawi_global_analysis.flow_size_ks.figure import build_figure, load_bundle
+    from mawi_global_analysis.ranked_prefix_selection.run import run_ranked_selection
+    import matplotlib.pyplot as plt
+
+    dataset = 'caida-20240718-190000-dira'
+    flows = build_ranked_baseline(tmp_path, dataset)
+    name = f'top24-{mode}-n30'
+    ranked_manifest = run_ranked_selection(tmp_path, dataset, name, flows, mode=mode, chunksize=7)
+    ledger = pd.read_csv(ranked_manifest.parent / 'prefixes.csv')
     output = tmp_path / 'ks'
     assert ks_cli(['aggregate', '--root', str(tmp_path), '--dataset', dataset, '--run', 'baseline',
                    '--selection-run', name, '--output', str(output), '--chunksize', '9']) == 0
     assert {p.name for p in output.iterdir()} == {'frequencies.csv', 'prefix_stats.csv', 'summary.json'}
     summary = json.loads((output / 'summary.json').read_text())
-    assert summary['provenance']['selection_run']['schema_version'] == 'random-prefix-selection-run-v2'
+    assert summary['provenance']['selection_run']['schema_version'] == 'ranked-prefix-selection-run-v1'
     assert summary['provenance']['selection_run']['membership_flow_counts_match']
     assert summary['provenance']['selection_run']['membership_flow_ids_match']
     data = load_bundle(output)

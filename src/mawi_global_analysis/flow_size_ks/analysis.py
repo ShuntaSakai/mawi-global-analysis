@@ -17,7 +17,7 @@ Semantics (see ``docs/guide/flow-size-ks.md``):
 * KS is the exact descriptive distance of :mod:`.metrics`; no p-value.
 
 With ``selection_run`` the selected native prefixes come instead from another
-run's hash-verified ``prefixes.csv`` (e.g. a two-stage Aguri or Random /24
+run's hash-verified ``prefixes.csv`` (e.g. a two-stage Aguri or ranked /24
 run), while Overall and every flow still come from the main run. Each
 recomputed population must have the same flow count as that run's native
 membership edges; whether the flow IDs also agree is recorded.
@@ -43,6 +43,9 @@ import pandas as pd
 from mawi_global_analysis.flow_length import Inspection, _bools, _chunks, _integers, inspect_run
 from mawi_global_analysis.flow_stage import FLOW_COLUMNS
 from mawi_global_analysis.hashing import sha256_file
+from mawi_global_analysis.ranked_prefix_selection.ranking import (
+    ALGORITHM as RANKED_ALGORITHM, SCHEMA as RANKED_SCHEMA, SELECTION_COUNT, SELECTION_METHODS, selection_hash,
+)
 from mawi_global_analysis.membership import MEMBERSHIP_COLUMNS
 
 from .metrics import KsResult, ks_exact, ks_numpy
@@ -204,9 +207,8 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
                                                               dict[str, tuple[int, int]]]:
     """Read only the selected native prefixes (and their native edges) of another run.
 
-    The run's flow cache is not inspected, so a selection made on an older flow
-    schema can be applied to the main run's flows. ``prefixes.csv`` is always
-    verified against its recorded SHA-256 (it is small).
+    Ranked /24 selections carry the hash of the canonical population used for ranking.
+    The ledger is always verified against its recorded SHA-256.
     """
     manifest_path = _selection_manifest_path(root, dataset_id, run_name)
     try:
@@ -270,6 +272,18 @@ def _selection_from_run(root: Path, dataset_id: str, run_name: str, *, chunksize
         'native_membership_rows': native_rows,
         'selected_prefixes': selected,
     }
+    if provenance['schema_version'] == RANKED_SCHEMA:
+        selection = provenance['selection']
+        if (not isinstance(selection, dict) or selection.get('algorithm') != RANKED_ALGORITHM
+                or selection.get('mode') not in SELECTION_METHODS or selection.get('count') != SELECTION_COUNT
+                or selection.get('prefixes') != selected or len(selected) != SELECTION_COUNT
+                or any(not prefix.endswith('/24') for prefix in selected)):
+            raise ValueError('ranked selection run has invalid mode or ranked /24 ledger')
+        addresses = (int(ipaddress.IPv4Network(prefix).network_address) for prefix in selected)
+        if selection.get('sha256') != selection_hash(selection['mode'], addresses):
+            raise ValueError('ranked selection mode or rank checksum differs from the ledger')
+        provenance['canonical_flows_sha256'] = manifest['validated_inputs']['source']['csv_sha256']
+        provenance['capture_sha256'] = manifest['input']['sha256']
     return selected, {k: (c, f) for k, (c, f) in saved.items()}, provenance, paths, before
 
 
@@ -288,7 +302,8 @@ def code_identity() -> dict[str, Any]:
     package = Path(__file__).resolve().parent
     files = {path.name: sha256_file(path) for path in sorted(package.glob('*.py'))}
     # Imported logic that decides validation and membership semantics.
-    for name in ('flow_length.py', 'hashing.py', 'membership.py', 'config.py'):
+    for name in ('flow_length.py', 'hashing.py', 'membership.py', 'config.py',
+                 'ranked_prefix_selection/ranking.py'):
         files[f'../{name}'] = sha256_file(package.parent / name)
     return {'module_sha256': files, 'git': _git_identity(package.parents[2])}
 
@@ -360,6 +375,13 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
         selected, selection_saved, selection, selection_paths, selection_before = _selection_from_run(
             root, dataset_id, selection_run, chunksize=chunksize,
             verify_content_hashes=verify_content_hashes)
+    if selection is not None and selection['schema_version'] == RANKED_SCHEMA:
+        digest = info.entries['flows'].get('sha256') if verify_content_hashes else None
+        if not digest:
+            digest = sha256_file(info.paths['flows'])
+        if (selection['canonical_flows_sha256'] != digest
+                or selection['capture_sha256'] != info.manifest['input']['sha256']):
+            raise ValueError('ranked selection must use the main run canonical CSV and capture identity')
     if not selected:
         raise ValueError('selected native prefix is empty; check the run ledger')
     networks = [ipaddress.ip_network(prefix) for prefix in selected]
@@ -425,6 +447,8 @@ def analyze_run(root: Path, dataset_id: str, run_name: str, *, chunksize: int = 
         selection['membership_flow_counts_match'] = True
         selection['membership_flow_ids_match'] = all(
             recomputed[p][1] == selection_saved[p][1] for p in selected)
+        if selection['schema_version'] == RANKED_SCHEMA and not selection['membership_flow_ids_match']:
+            raise ValueError('ranked selection membership flow IDs disagree with the canonical flows')
         if _file_state(selection_paths) != selection_before:
             raise ValueError('a selection run artifact changed during analysis; rerun on a stable run')
     if _file_state(consumed) != before:

@@ -12,7 +12,6 @@
   const results = document.getElementById('port-results');
   const pageSize = 10;
   const metricNames = ['flows', 'packets', 'bytes'];
-  const methodLabels = new Map([['volume', '通信量基準'], ['flow_count', 'フロー数基準'], ['random24', 'Random /24']]);
   const tierLabels = {
     system: 'System Port（0〜1023）', user: 'User Port（1024〜49151）',
     dynamic: 'Dynamic / Private Port（49152〜65535）', none: '—',
@@ -364,7 +363,7 @@
   source.textContent = data.registry
     ? `${data.registry.file} · 取得日時 ${data.registry.retrieved_at ?? '記録なし'} · SHA-256 ${data.registry.sha256} · ${data.registry.source_url}`
     : 'IANA登録簿は指定されていません。観測されたポートと集計値を表示します。';
-  data.methods.forEach((name, i) => option(method, i, methodLabels.get(name) ?? name));
+  data.methods.forEach((name, i) => option(method, i, data.methodLabels[i]));
   method.addEventListener('change', setPrefixes);
   prefix.addEventListener('change', draw);
   metric.addEventListener('change', draw);

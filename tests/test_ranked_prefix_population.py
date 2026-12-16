@@ -10,9 +10,9 @@ from mawi_global_analysis.flow_stage import FLOW_COLUMNS
 
 def api():
     try:
-        return importlib.import_module('mawi_global_analysis.random_prefix_selection.population')
+        return importlib.import_module('mawi_global_analysis.ranked_prefix_selection.population')
     except ModuleNotFoundError:
-        pytest.fail('random population module missing')
+        pytest.fail('ranked population module missing')
 
 
 def write_flows(path, rows):
@@ -36,9 +36,11 @@ def test_both_endpoints_deduplicated_ipv4_tcp_udp_only(tmp_path):
     ])
     with sqlite3.connect(':memory:') as db:
         audit = api().build_population(p, db, chunksize=1)
-        assert list(api().iter_population(db)) == [ipaddress.ip_network('192.0.2.0/24'), ipaddress.ip_network('198.51.100.0/24')]
+        assert list(api().iter_population(db)) == [
+            (int(ipaddress.IPv4Address('192.0.2.0')), 2, 4, 240),
+            (int(ipaddress.IPv4Address('198.51.100.0')), 1, 2, 120),
+        ]
         assert audit['input_rows'] == 4 and audit['included_flows'] == 2
-    assert str(api().address24('192.0.2.255')) == '192.0.2.0/24'
 
 
 @pytest.mark.parametrize('change', [dict(flow_id='0'), dict(src_ip='bad'), dict(byte_count=121), dict(packet_count=0)])

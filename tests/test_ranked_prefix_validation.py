@@ -3,10 +3,11 @@ import json
 
 import pytest
 
+from mawi_global_analysis.config import FlowConfig
 from mawi_global_analysis.flow_stage import FLOW_SCHEMA_VERSION
-from mawi_global_analysis.hashing import sha256_file, stable_json_hash
-from mawi_global_analysis.random_prefix_selection.validation import validate_inputs
-from test_random_prefix_population import write_flows
+from mawi_global_analysis.hashing import flow_fingerprint, sha256_file, stable_json_hash
+from mawi_global_analysis.ranked_prefix_selection.validation import validate_inputs
+from test_ranked_prefix_population import write_flows
 
 
 def population_rows(count=40):
@@ -91,7 +92,7 @@ def test_csv_without_adjacent_manifest_rejected(canonical, tmp_path):
 
 
 def test_csv_mutation_during_input_validation_is_detected(canonical, monkeypatch):
-    from mawi_global_analysis.random_prefix_selection import validation
+    from mawi_global_analysis.ranked_prefix_selection import validation
 
     root, flows = canonical
     validate_csv = validation._validate_cached_flows
@@ -102,4 +103,16 @@ def test_csv_mutation_during_input_validation_is_detected(canonical, monkeypatch
 
     monkeypatch.setattr(validation, '_validate_cached_flows', mutate_after_validation)
     with pytest.raises(ValueError, match='input changed'):
+        validate_inputs(root, 'fixture', flows)
+
+
+def test_matching_fingerprint_still_rejects_inactive_timeout(canonical):
+    root, flows = canonical
+    path = flows.with_name('flow_manifest.json')
+    manifest = json.loads(path.read_text())
+    manifest['flow_config']['inactive_timeout_seconds'] = 30.0
+    manifest['fingerprint'] = flow_fingerprint(manifest['input_sha256'], FlowConfig.model_validate(manifest['flow_config']),
+                                               manifest['schema_version'])
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match='without an inactive timeout'):
         validate_inputs(root, 'fixture', flows)

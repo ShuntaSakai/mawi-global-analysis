@@ -40,9 +40,12 @@ import numpy as np
 import pandas as pd
 
 from mawi_global_analysis.flow_length import _integers
+from mawi_global_analysis.ranked_prefix_selection.ranking import (
+    ALGORITHM as RANKED_ALGORITHM, SCHEMA as RANKED_SCHEMA, SELECTION_METHODS,
+)
 from mawi_global_analysis.flow_size_ks.analysis import (
     FREQUENCY_COLUMNS, STATS_COLUMNS, AnalysisResult, FlowBatch, OVERALL, _git_identity,
-    _selection_manifest_missing, analyze_run, stats_rows,
+    _input_paths, _selection_manifest_missing, analyze_run, stats_rows,
 )
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.service_port import (
@@ -397,6 +400,10 @@ def _check_changed_selection_manifest(bundle, result, current):
     historical = _saved_selection_history(bundle)
     if bundle['dataset_id'] != result.dataset_id or historical['run_name'] != current['run_name']:
         raise ValueError('saved selection dataset or run name differs from the current selection run')
+    if RANKED_SCHEMA in (historical.get('schema_version'), current.get('schema_version')):
+        fields = ('schema_version', 'selection', 'canonical_flows_sha256', 'capture_sha256')
+        if any(historical.get(key) != current.get(key) for key in fields):
+            raise ValueError('saved and current ranked selection identity differs')
     if current.get('membership_content_hash_verified') is not True:
         raise ValueError('a changed selection manifest requires content hash verification')
     for key in ('prefixes_sha256', 'flow_prefix_membership_sha256'):
@@ -439,6 +446,16 @@ def _record_selection_reuse(result, historical, *, current=None):
     result.provenance['selection_reuse'] = reuse
 
 
+def _check_ranked_method(method: str, provenance: dict) -> None:
+    selection = provenance.get('selection_run') or {}
+    if selection.get('schema_version') == RANKED_SCHEMA:
+        details = selection.get('selection') or {}
+        if details.get('algorithm') != RANKED_ALGORITHM or SELECTION_METHODS.get(details.get('mode')) != method:
+            raise ValueError('selection method differs from the ranked selection run mode')
+    elif method in SELECTION_METHODS.values():
+        raise ValueError(f'{method} requires a ranked /24 selection run')
+
+
 def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_method: str,
             selection_run: str | None = None, rule_path: Path | None = None,
             class_rule_path: Path | None = None, compare_legacy: Path | None = None,
@@ -450,6 +467,8 @@ def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_meth
         raise ValueError('selection method must match [A-Za-z0-9][A-Za-z0-9_.-]*')
     bundle = read_ks_bundle(ks_bundle) if ks_bundle is not None else None
     run_name, selection_run = resolve_runs(bundle, dataset_id, run_name, selection_run)
+    if bundle is not None:
+        _check_ranked_method(selection_method, bundle['provenance'])
     class_record, lookup, comparison = None, None, None
     if class_rule_path is not None:
         if rule_path is not None:
@@ -503,6 +522,13 @@ def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_meth
             raise RuntimeError(f'composition totals differ from the KS population: {name}')
     if bundle is not None:
         if historical is not None:
+            if historical.get('schema_version') == RANKED_SCHEMA:
+                digest = ks.provenance['source_artifacts']['flows']['recorded_sha256']
+                if not ks.provenance['source_artifacts']['flows']['content_hash_verified']:
+                    digest = sha256_file(_input_paths(root, dataset_id, run_name)['flows'])
+                if (digest != historical.get('canonical_flows_sha256')
+                        or ks.provenance['source_input_sha256'] != historical.get('capture_sha256')):
+                    raise ValueError('saved ranked selection canonical input identity differs')
             _record_selection_reuse(ks, historical)
         changed_selection = _check_against_ks_bundle(bundle, ks, use_saved_selection=use_saved_selection)
         if lookup is not None or historical is not None or changed_selection is not None:
@@ -510,6 +536,7 @@ def analyze(root: Path, dataset_id: str, run_name: str | None, *, selection_meth
             _check_ks_distributions(bundle, ks)
         if changed_selection is not None:
             _record_selection_reuse(ks, bundle['provenance']['selection_run'], current=changed_selection)
+    _check_ranked_method(selection_method, ks.provenance)
     return CompositionResult(dataset_id, run_name, selection_run, selection_method, aggregator.overall,
                              aggregator.prefixes, ks, rule, rule_record, bundle, dict(aggregator.audit),
                              class_record, comparison)

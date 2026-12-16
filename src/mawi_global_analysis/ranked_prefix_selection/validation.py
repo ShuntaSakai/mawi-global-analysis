@@ -45,6 +45,9 @@ def validate_inputs(root: Path, dataset_id: str, flows: Path) -> dict:
     count = _validate_flow_manifest(manifest, manifest_path, input_sha256=capture,
                                     fingerprint=fingerprint, flow_config=settings)
 
+    if settings['inactive_timeout_seconds'] is not None:
+        raise ValueError('ranked selection requires canonical flows without an inactive timeout')
+
     csv_hash = sha256_file(flows)
     has_recorded_hash = 'flows_sha256' in manifest
     if has_recorded_hash and manifest['flows_sha256'] != csv_hash:

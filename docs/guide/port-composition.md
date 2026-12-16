@@ -85,12 +85,14 @@ KSの出力（`--ks-bundle`）を指定して実行する。KSの `summary.json`
 DATASET=202604081400
 uv run python -m mawi_global_analysis.port_composition aggregate \
   --root "$PWD" --dataset "$DATASET" \
-  --ks-bundle "results/$DATASET/flow-size-ks-random24-n30-s20260408" \
-  --selection-method random24 \
-  --output "results/$DATASET/port-composition-random24-n30-s20260408"
+  --ks-bundle "results/$DATASET/flow-size-ks-top24-flow-n30" \
+  --selection-method top24_flow --class-rule configs/traffic-classes.yaml \
+  --output "results/$DATASET/port-composition-top24-flow-n30"
 ```
 
-- `--selection-method` は各行に書く分類名（例：`volume`、`flow_count`、`random24`）。英数字と `_.-` のみ。
+- `--selection-method` は各行に書く分類名（`volume`、`flow_count`、`top24_flow`、`top24_packet`）。
+  上位 /24 の2識別子には、対応する基準で生成された選定runが必要。
+  パケット数上位には `top24-packet-n30` のKSと `top24_packet` を指定する。
 - `--ks-bundle` なしでも `--run`（必要なら `--selection-run`）で実行できるが、KSとの照合は
   同じ読込の中の照合だけになる。
 - `--flow-detail` を付けると、Prefixに属するフローごとの `flow_detail.csv.gz` も出す（大きい）。

@@ -4,7 +4,7 @@ The dashboard draws its scatter in the browser from the exact values embedded
 as JSON. Both axes are chosen from :data:`AXES` (KS distance D, x*, flows,
 packets, bytes and the flow share of the prefix's most frequent class); it opens
 on y = D, x = top-class share. Count axes are logarithmic. Color = selection
-method (at most three, the all-pairs-validated slots), shape = the many-ports-SYN
+method (up to four validated inputs), shape = the many-ports-SYN
 marker. Filters, a hover tooltip and a table of the visible points are included;
 the paper figures are embedded as PNGs.
 """
@@ -27,7 +27,9 @@ from .analysis import load_bundle
 from .figure import CATEGORICAL, class_colors, heatmap, row_label, save, stacked
 from .port_details import browser_integer, build_port_details, script_json
 
-METHOD_COLORS = {'light': CATEGORICAL[:3], 'dark': ('#338ced', '#e76624', '#00a888')}
+METHOD_COLORS = {'light': (*CATEGORICAL[:3], '#6a4ce2'), 'dark': ('#338ced', '#e76624', '#00a888', '#b29cff')}
+METHOD_LABELS = {'volume': '通信量基準', 'flow_count': 'フロー数基準',
+                 'top24_flow': 'フロー数上位 /24', 'top24_packet': 'パケット数上位 /24'}
 _OVERALL_KEYS = ('flows', 'packets', 'bytes', 'dominant_class', 'top_class', 'top_class_flow_share')
 # Scatter axes: key in each embedded point, label, scale. Linear axes span [0, 1];
 # log axes span the decades of all points (every value is a positive integer).
@@ -62,8 +64,8 @@ _PORT_DETAIL_SECTION = """<section id="port-details" aria-labelledby="port-detai
 
 
 def _check_inputs(bundles: list[dict]) -> None:
-    if not 1 <= len(bundles) <= 3:
-        raise ValueError('render takes one to three traffic-class bundles (one color per selection method)')
+    if not 1 <= len(bundles) <= len(METHOD_COLORS['light']):
+        raise ValueError('render takes one to four traffic-class bundles (one color per selection method)')
     first = bundles[0]['summary']
     methods = [b['summary']['selection_method'] for b in bundles]
     if len(set(methods)) != len(methods):
@@ -152,9 +154,10 @@ def _comparison_section(comparison):
 def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], target: Path, *,
                     port_details: dict | None = None) -> None:
     methods = [b['summary']['selection_method'] for b in bundles]
+    method_labels = [METHOD_LABELS.get(method, method) for method in methods]
     order = bundles[0]['order']
     colors = class_colors(order)
-    data = script_json({'methods': methods, 'axes': AXES, 'defaultAxes': DEFAULT_AXES,
+    data = script_json({'methods': methods, 'methodLabels': method_labels, 'axes': AXES, 'defaultAxes': DEFAULT_AXES,
                         'points': _points(bundles)})
     detail_section, detail_scripts = '', ''
     if port_details is not None:
@@ -163,18 +166,19 @@ def write_dashboard(bundles: list[dict], images: dict[str, dict[str, Path]], tar
         if comparison is not None:
             detail_section = _comparison_section(comparison) + detail_section
             port_details = {key: value for key, value in port_details.items() if key != 'service_port_comparison'}
+        port_details = {**port_details, 'methodLabels': method_labels}
         script = Path(__file__).with_name('port_detail_view.js').read_text(encoding='utf-8')
         detail_scripts = (f'<script id="port-detail-data" type="application/json">{script_json(port_details)}'
                           f'</script>\n<script>\n{script}</script>')
     light, dark = METHOD_COLORS['light'], METHOD_COLORS['dark']
     css_vars = lambda palette: ''.join(f'--m{i}:{c};' for i, c in enumerate(palette))  # noqa: E731
     figures = []
-    for method in methods:
+    for method, method_label in zip(methods, method_labels):
         for kind, label in (('stacked', '100%積み上げ横棒'), ('heatmap', 'ヒートマップ')):
             png = images[f'{kind}_{method}']['png']
             encoded = base64.b64encode(png.read_bytes()).decode('ascii')
-            figures.append(f'<option value="{escape(kind)}_{escape(method)}">{escape(method)}: {label}</option>')
-            figures.append(f'<img data-figure="{escape(kind)}_{escape(method)}" hidden alt="{escape(method)}の{label}" '
+            figures.append(f'<option value="{escape(kind)}_{escape(method)}">{escape(method_label)}: {label}</option>')
+            figures.append(f'<img data-figure="{escape(kind)}_{escape(method)}" hidden alt="{escape(method_label)}の{label}" '
                            f'src="data:image/png;base64,{encoded}">')
     options = ''.join(f for f in figures if f.startswith('<option'))
     imgs = ''.join(f for f in figures if f.startswith('<img'))
@@ -264,7 +268,7 @@ const swapButton = document.createElement('button');
 swapButton.type = 'button'; swapButton.textContent = '縦横を入れ替え';
 swapButton.addEventListener('click', () => {{ [state.x, state.y] = [state.y, state.x]; axisX.value = state.x; axisY.value = state.y; draw(); }});
 filters.appendChild(swapButton);
-DATA.methods.forEach((m, i) => {{
+DATA.methodLabels.forEach((m, i) => {{
   const label = document.createElement('label');
   label.innerHTML = `<input type="checkbox" checked data-m="${{i}}"><span class="dot" style="background:var(--m${{i}})"></span>`;
   label.append(m);
@@ -347,7 +351,7 @@ function draw() {{
     const hit = el('circle', {{cx: x, cy: y, r: 10, fill: 'transparent'}}, plot);
     hit.addEventListener('mousemove', e => {{
       tip.style.display = 'block'; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px';
-      tip.innerHTML = `<b>${{escapeText(p.prefix)}}</b>（${{escapeText(DATA.methods[p.method])}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
+      tip.innerHTML = `<b>${{escapeText(p.prefix)}}</b>（${{escapeText(DATA.methodLabels[p.method])}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
         `フロー ${{fmtCount(p.n)}} / パケット ${{fmtCount(p.packets)}} / バイト ${{fmtCount(p.bytes)}}<br>` +
         `最多クラス ${{escapeText(p.top)}}: ${{fmt(p.x * 100, 1)}}%（主なクラス ${{escapeText(p.dominant)}}）<br>最多キー ${{escapeText(p.key || '—')}}: ${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}<br>` +
         `server ${{fmt(p.server)}} / client ${{fmt(p.client)}} / 1パケット ${{p.single === null ? '—' : fmt(p.single)}}${{p.flag ? '<br>◇ 多数のポートへのSYN' : ''}}`;
@@ -355,7 +359,7 @@ function draw() {{
     hit.addEventListener('mouseleave', () => {{ tip.style.display = 'none'; }});
   }}
   document.querySelector('#table tbody').innerHTML = shown.slice().sort((a, b) => compareAxis(a, b, ay) || b.d - a.d).map(p =>
-    `<tr><td>${{escapeText(DATA.methods[p.method])}}</td><td>${{escapeText(p.prefix)}}</td><td>${{fmt(p.d, 4)}}</td><td>${{fmtValue(AXES.xStar, p.xStar)}}</td>` +
+    `<tr><td>${{escapeText(DATA.methodLabels[p.method])}}</td><td>${{escapeText(p.prefix)}}</td><td>${{fmt(p.d, 4)}}</td><td>${{fmtValue(AXES.xStar, p.xStar)}}</td>` +
     `<td>${{fmtCount(p.n)}}</td><td>${{fmtCount(p.packets)}}</td><td>${{fmtCount(p.bytes)}}</td><td>${{fmt(p.x * 100, 1)}}%</td>` +
     `<td>${{escapeText(p.top)}}</td><td>${{escapeText(p.dominant)}}</td><td>${{escapeText(p.key || '—')}}</td><td>${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}</td>` +
     `<td>${{p.single === null ? '—' : fmt(p.single)}}</td><td>${{p.flag ? '◇' : ''}}</td></tr>`).join('');

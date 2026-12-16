@@ -21,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     aggregate.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     aggregate.add_argument('--chunksize', type=int, default=500_000)
     aggregate.add_argument('--selection-run', default=None,
-                           help='take the selected native prefixes from this run (e.g. two-stage or Random); '
+                           help='take the selected native prefixes from this run (e.g. two-stage or ranked /24); '
                                 'Overall and flows still come from --run')
     aggregate.add_argument('--skip-content-hash', action='store_true',
                            help='skip sha256 of large input CSVs (row counts and membership are still checked)')

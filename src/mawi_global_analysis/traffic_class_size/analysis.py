@@ -12,6 +12,7 @@ import numpy as np
 from yaml import YAMLError
 
 from mawi_global_analysis import service_port
+from mawi_global_analysis.ranked_prefix_selection.ranking import SCHEMA as RANKED_SCHEMA
 from mawi_global_analysis.flow_size_ks.analysis import (
     FREQUENCY_COLUMNS, OVERALL, STATS_COLUMNS, FlowBatch, Population, _file_state, _git_identity,
     _input_paths, _selection_manifest_missing, analyze_run,
@@ -275,6 +276,10 @@ def run_bundle(root, ks_dir, composition_dir, traffic_class_dir, output, *, chun
             flow_sha256 = sha256_file(legacy_flow_path)
             if legacy_flow_state != _file_state({'flows': legacy_flow_path})['flows']:
                 raise ValueError('canonical flows changed during hashing')
+        if historical_selection is not None and historical_selection.get('schema_version') == RANKED_SCHEMA:
+            if (historical_selection.get('canonical_flows_sha256') != flow_sha256
+                    or historical_selection.get('capture_sha256') != ks.provenance['source_input_sha256']):
+                raise ValueError('saved ranked selection canonical input identity differs')
         outputs = (
             ('class_frequencies.csv', FREQUENCIES,
              ((*ids, prefix, name, size, count) for prefix, table in tables.items()

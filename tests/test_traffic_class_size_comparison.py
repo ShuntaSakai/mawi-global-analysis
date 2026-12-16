@@ -226,7 +226,7 @@ def test_rejects_incompatible_or_inconsistent_bundles(bundles, tmp_path, capsys,
 
             rule = (ROOT / 'configs/traffic-classes.yaml').read_text()
         right = make_bundle(tmp_path / 'other', 'other', {'web': {1: 2}}, {A: {'web': {1: 1}}},
-                            method='random24' if change == 'method' else 'volume', cls_text=rule)
+                            method='fixed_fixture' if change == 'method' else 'volume', cls_text=rule)
     elif change == 'definitions':
         update_summary(right, lambda s: s['definitions'].update(flow_size='byte_count'))
     else:
@@ -255,7 +255,7 @@ def test_overall_required_and_empty_drawable_group(bundles, tmp_path, capsys):
     assert summary['ks_argmax_one_packet_ratio'] == summary['ks_distance_q1'] == ''
 
 
-@pytest.mark.parametrize('method', ['flow_count', 'random24'])
+@pytest.mark.parametrize('method', ['flow_count', 'fixed_fixture'])
 def test_other_selection_methods_and_default_label(tmp_path, method):
     bundle = make_bundle(tmp_path / 'input', 'another-dataset', {'web': {1: 2}}, {A: {'web': {1: 1}}},
                          method=method)

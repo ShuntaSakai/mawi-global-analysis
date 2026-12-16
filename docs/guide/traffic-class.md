@@ -39,29 +39,9 @@ Phase 2 では[クラス別フローサイズ分布と構成比調整](#phase-2-
 
 ## 実行
 
-```bash
-D=202604081400
-R="results/$D"
-(
-  for selection in agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0-v4 random24-n30-s20260408; do
-    uv run python -m mawi_global_analysis.traffic_class classify \
-      --composition "$R/port-composition-$selection" \
-      --ks-bundle "$R/flow-size-ks-$selection" \
-      --rule configs/traffic-classes.yaml \
-      --output "$R/traffic-class-$selection-classes-v2" || exit
-  done
-)
-```
-
-3つの分類が成功した後、論文用の図と散布図を生成する。ポート詳細付きの出力は後述のコマンドを使う。
-
-```bash
-uv run python -m mawi_global_analysis.traffic_class render \
-  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4-classes-v2" \
-  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4-classes-v2" \
-  --input "$R/traffic-class-random24-n30-s20260408-classes-v2" \
-  --output "$R/traffic-class-figures-classes-v2"
-```
+現在の4方式を Service Port v3 で集計・比較する手順は
+[上位 /24 選定ガイド](ranked-prefix-selection.md#mawiとcaidaの本番実行)を参照。
+保存済みの `volume` と `flow_count` のbundleに、新規の `top24_flow` と `top24_packet` を加える。
 
 - `classify` の `--ks-bundle` は、通信構成を集計したときに照合したKS出力でなければ停止する
   （通信構成の `summary.json` に記録された sha256 と比べる）。入力CSVの sha256 も照合する。
@@ -69,9 +49,9 @@ uv run python -m mawi_global_analysis.traffic_class render \
   `prefix_stats.csv`（Overallは `summary.json`）の値と一致しなければ停止する。ダッシュボードでDと
   並べて描く件数が、Dを計算したのと同じフロー集合のものであることを保証するため。一致したことを
   `summary.json` の `ks_consistency.flows_packets_bytes_match` に記録する。
-- `render` の `--input` は1〜3個。選定方法は互いに違い、dataset・run・対応表・Overallが同じでなければ停止する。
+- `render` の `--input` は1〜4個。選定方法は互いに違い、dataset・run・対応表・Overallが同じでなければ停止する。
 - `--rule` で対応表を差し替えられる。全文と sha256 を `summary.json` に記録する。Phase 1の出力例では
-  `-classes-v2` をディレクトリ名に付ける。データスキーマは `traffic-class-v1` のままで、既存の7クラスのbundleも描画できる。
+  `-classes-v2` は旧ポート構成から分類した出力のディレクトリ名に使っていた。データスキーマは `traffic-class-v1` のままで、既存の7クラスのbundleも描画できる。
   新旧の分類結果を比較する場合は、同一の通信構成とKSのbundleを使う。
 - 日本語フォントの扱い（`--font`、`--font-file`）は[フローサイズKS](flow-size-ks.md)と同じ。
 - 出力先が既にあれば上書きせず停止する。一時ディレクトリで組み立ててから名前を変えて公開する。
@@ -167,26 +147,11 @@ PY
 取得日時は欠損として記録する。`--iana-registry` を省略してもポート番号と件数を閲覧できる。
 レンダリング時と閲覧時はオフラインで動作する。
 
-### MAWI 202604081400 の保存済み集計から生成
+### 保存済み集計からポート詳細を生成
 
-```bash
-D=202604081400
-R="results/$D"
-uv run python -m mawi_global_analysis.traffic_class render \
-  --input "$R/traffic-class-agurim-ipv4-tcp-udp-v4-classes-v2" \
-  --input "$R/traffic-class-canonical-2stage-flow-t1-h0-v4-classes-v2" \
-  --input "$R/traffic-class-random24-n30-s20260408-classes-v2" \
-  --composition "$R/port-composition-agurim-ipv4-tcp-udp-v4" \
-  --composition "$R/port-composition-canonical-2stage-flow-t1-h0-v4" \
-  --composition "$R/port-composition-random24-n30-s20260408" \
-  --iana-registry "$IANA" \
-  --output "$R/traffic-class-figures-port-details-classes-v2"
-```
-
-CAIDAでは `R` と各bundleのパスを実際のCAIDA出力に置き換え、同じコマンドを使う。比較するbundleは
-同じdataset・canonical run・クラスルールを使ったものをそろえる。traffic-class bundleが未保存なら、
-既存の port-composition-v2 bundleと、それに対応する保存済みKS bundleから、上記の `classify` で先に作成する。
-選定方法が1つまたは2つの場合は、対応する組だけを渡す。
+`render` の `--input` ごとに対応する `--composition` を1本指定する。
+[4方式の実行例](ranked-prefix-selection.md#両pcで実行する共通コマンド)では、両方の上位 /24
+と既存2方式のポート構成を使う。ポート番号・プロトコル・登録情報の扱いは共通。
 
 ### 詳細の読み方と整合性
 
@@ -274,74 +239,35 @@ TCP/UDP 別件数が出る。`--undetermined-audit` なしでも従来の bundle
 削減率は「前−後」を変更前の `undetermined` で割り、Overall比は同じ指標での全体を分母とする。
 分母がゼロの割合は空欄。移動表の前後のクラス別合計はBとCの構成と照合する。
 
-研究室PCのリポジトリルートから、該当する設定を選び、続く共通コマンドをBashで実行する。
-既存の `flows.csv`、選定run、所属、KS bundle、Aおよびv2ポート構成を入力として使う。
+規則Cの既存bundleを再利用し、新しい2方式だけを集計するコマンドは
+[上位 /24 選定ガイド](ranked-prefix-selection.md#mawiとcaidaの本番実行)を参照。
+既に保存したOverallのA・B・C比較は、対応するvolumeのv3ポート構成bundleから表示する。
 
-**MAWI**
-
-```bash
-DATASET=202604081400
-FLOW_SELECTION=canonical-2stage-flow-t1-h0-v4
-FONT_ARGS=(--font "Noto Sans CJK JP")
-```
-
-**CAIDA**
+A・B・Cの比較自体を新規に作る場合は、同じデータセットのvolumeのKSとv2ポート構成を使う。
+CAIDAでは `R` を対象データセットの保存先に設定する。
 
 ```bash
-DATASET=caida-20240718-1900-15m
-FLOW_SELECTION=canonical-2stage-flow-t1-h0
-FONT_ARGS=(--font-file "$HOME/fonts/HaranoAjiGothic-Regular.otf")
-```
+R=results/202604081400
+BASE=agurim-ipv4-tcp-udp-v4
+KS="$R/flow-size-ks-$BASE"
+LEGACY="$R/port-composition-$BASE"
+RULE=configs/traffic-classes.yaml
+OUT="$R/service-port-rule-comparison"
 
-どちらのPCでも、使用するフォントに合わせて `FONT_ARGS=(--font-file "/path/to/japanese-font.otf")` を指定できる。
-別選定のmanifestが欠損またはハッシュ不一致の場合は、[保存済み選定を使う条件](#保存済み選定の再利用)を
-満たすときだけ `--use-saved-selection` で集計を続ける。
-
-```bash
 (
   set -e
-  R="results/$DATASET"
-  OUT="$R/service-port-v3"
   mkdir "$OUT"
-  class_inputs=()
-  size_inputs=()
-  for pair in agurim-ipv4-tcp-udp-v4:volume "$FLOW_SELECTION:flow_count" random24-n30-s20260408:random24; do
-    selection=${pair%%:*}
-    method=${pair##*:}
-    ks="$R/flow-size-ks-$selection"
-    legacy="$R/port-composition-$selection"
-    improved="$OUT/port-composition-$selection"
-    classified="$OUT/C-traffic-class-$selection"
-    sizes="$OUT/C-traffic-class-size-$selection"
-    comparison=()
-    if [[ "$method" == volume ]]; then comparison=(--compare-legacy "$legacy"); fi
-
-    uv run python -m mawi_global_analysis.traffic_class classify \
-      --composition "$legacy" --ks-bundle "$ks" --rule configs/traffic-classes.yaml \
-      --output "$OUT/B-traffic-class-$selection"
-    uv run python -m mawi_global_analysis.port_composition aggregate \
-      --root "$PWD" --dataset "$DATASET" --ks-bundle "$ks" --selection-method "$method" \
-      --class-rule configs/traffic-classes.yaml --use-saved-selection "${comparison[@]}" --output "$improved"
-    uv run python -m mawi_global_analysis.traffic_class classify \
-      --composition "$improved" --ks-bundle "$ks" --output "$classified"
-    uv run python -m mawi_global_analysis.traffic_class_size aggregate \
-      --root "$PWD" --ks-bundle "$ks" --composition "$improved" --traffic-class "$classified" \
-      --use-saved-selection --output "$sizes"
-
-    class_inputs+=(--input "$classified" --composition "$improved")
-    size_inputs+=(--input "$sizes")
-  done
-
+  uv run python -m mawi_global_analysis.traffic_class classify \
+    --composition "$LEGACY" --ks-bundle "$KS" --rule "$RULE" --output "$OUT/B"
+  uv run python -m mawi_global_analysis.port_composition aggregate \
+    --root "$PWD" --dataset "${R##*/}" --ks-bundle "$KS" --selection-method volume \
+    --class-rule "$RULE" --compare-legacy "$LEGACY" --output "$OUT/composition-C"
+  uv run python -m mawi_global_analysis.traffic_class classify \
+    --composition "$OUT/composition-C" --ks-bundle "$KS" --output "$OUT/C"
   uv run python -m mawi_global_analysis.traffic_class render \
-    "${class_inputs[@]}" "${FONT_ARGS[@]}" --output "$OUT/figures"
-  uv run python -m mawi_global_analysis.traffic_class_size render \
-    "${size_inputs[@]}" "${FONT_ARGS[@]}" --traffic-class web --output "$OUT/size-report"
+    --input "$OUT/C" --composition "$OUT/composition-C" --output "$OUT/figures"
 )
 ```
-
-`figures/dashboard.html` の比較欄で、件数・削減率・Overall比を3指標で確認できる。上の例では
-共通Overallの比較をvolumeのv3 bundleに1回だけ保存する。IANA登録名もポート詳細に表示する場合は、
-従来どおり `traffic_class render` の `--iana-registry` に保存済み登録簿を指定する。
 
 ## Phase 2 のフローサイズ分布
 
@@ -351,39 +277,9 @@ Phase 1 の13クラスの bundle と、KS が参照する保存済み run・cano
 IPv4 TCP/UDP の全フロー。サイズは `packet_count`。各 native Prefix は `src_ip OR dst_ip` で
 数え、同じ Prefix 内の両端は1件、別々の Prefix に属するフローはそれぞれ1件となる。
 
-以下は3つの選定方法を新規集計する例。フロー数基準の manifest が欠けていて、他の方法の出力が既にある
-場合は、[フロー数基準だけを再開するコマンド](#保存済み選定の再利用)を使う。
-
-```bash
-R=results/202604081400
-(
-  for selection in agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0-v4 random24-n30-s20260408; do
-    phase2_args=()
-    if [[ "$selection" == canonical-2stage-flow-t1-h0-v4 ]]; then
-      phase2_args+=(--use-saved-selection)
-    fi
-    uv run python -m mawi_global_analysis.traffic_class_size aggregate \
-      --root "$PWD" \
-      "${phase2_args[@]}" \
-      --ks-bundle "$R/flow-size-ks-$selection" \
-      --composition "$R/port-composition-$selection" \
-      --traffic-class "$R/traffic-class-$selection-classes-v2" \
-      --output "$R/traffic-class-size-$selection" || exit
-  done
-)
-
-uv run python -m mawi_global_analysis.traffic_class_size render \
-  --input "$R/traffic-class-size-agurim-ipv4-tcp-udp-v4" \
-  --input "$R/traffic-class-size-canonical-2stage-flow-t1-h0-v4" \
-  --input "$R/traffic-class-size-random24-n30-s20260408" \
-  --traffic-class web \
-  --output "$R/traffic-class-size-report-interactive"
-```
-
-CAIDA でも同じ CLI を使う。`R` を対象データセットの `results` ディレクトリに変更し、
-`--ks-bundle`・`--composition`・`--traffic-class` にそのデータセットの対応する保存先を渡す。
-dataset、canonical run と選定 run は保存済みの bundle から取得する。絶対パスを含む manifest は、
-記録先に保存済み入力がある研究室 PC で実行する。
+新しい2方式の集計手順と、保存済みの既存2方式を含む描画コマンドは
+[4方式の実行例](ranked-prefix-selection.md#両pcで実行する共通コマンド)を参照。
+同じPrefixが複数方式に含まれていても、ダッシュボードでは方式とPrefixの組を選べる。
 
 ### 保存済み選定の再利用
 
@@ -399,6 +295,7 @@ flow_id 指紋の過去の照合成功が必要となる。canonical CSV から�
 
 過去の記録は `provenance.selection_run` に、適用理由と照合結果は `provenance.selection_reuse` に保存する。
 manifest のハッシュ不一致を許容したときは、旧・現行の両 SHA-256 も記録する。
+上位 /24 では、保存済み選定の基準・順位とcanonical CSV・入力キャプチャの来歴も照合する。
 
 ```bash
 R=results/202604081400
@@ -430,7 +327,7 @@ Phase 1 と完全一致させてから bundle を公開する。
 
 ### 保存済み bundle のダッシュボード
 
-上の `render` コマンドは、保存済み Phase 2 bundle だけで実行できる。`index.html` をローカルブラウザで
+[4方式の `render` コマンド](ranked-prefix-selection.md#両pcで実行する共通コマンド)は、保存済み Phase 2 bundle だけで実行できる。`index.html` をローカルブラウザで
 開くと、選定方法・Prefix・クラスを切り替えられる。Prefix を変更するとフロー数ベースの構成比、2つの CDF、
 KS の数値と一覧の選択行が連動する。クラスの選択はクラス別 CDF とその統計に反映される。CDF の x* における
 最大差マーカーは正の KS に表示し、調整前後の図では表示するマーカーを選べる。
@@ -448,7 +345,7 @@ KS 散布図の点と一覧表の行からも Prefix を選べる。重なった
 描画時に、bundle のハッシュ・共通 Overall・全 Prefix のクラス別件数と度数、厳密な KS と最大差位置を照合する。
 調整後 CDF は Python の正確な整数質量から描画用に正規化し、すべての support を保持する。
 `summary.json` に初期対象、出力ハッシュ、検証結果と入力 bundle の `selection_reuse` を保存する。
-CAIDA でも実際の Phase 2 bundle のパス3つを `--input` に指定して描画できる。
+CAIDA でも実際の Phase 2 bundle のパス4つを `--input` に指定して描画できる。
 
 ### 同一通信クラス内のデータセット間比較
 
@@ -483,7 +380,7 @@ uv run python -m mawi_global_analysis.traffic_class_size compare-class \
   --min-class-flows 10 --x-max 100 --output results/class-comparison-dns-mawi
 ```
 
-フロー数基準や Random /24 でも、同じ選定基準で集計した bundle を指定する。
+フロー数基準や上位 /24 でも、同じ選定基準で集計した bundle を指定する。
 平均フローサイズの横軸は `--mean-log-x` で対数にできる。`--font` と `--font-file` は
 `render` と同じフォント指定を使う。PNG は既定 300 dpi で、`--dpi` に 300 以上を指定できる。
 出力先は親ディレクトリが存在する新規ディレクトリを指定する。

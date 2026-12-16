@@ -85,7 +85,7 @@ def bundles(saved, tmp_path):  # noqa: F811
     rule = tmp_path / 'saved.yaml'
     rule.write_text((ROOT / 'configs/traffic-classes.yaml').read_text().replace('name: web', 'name: web_saved'))
     traffic, comp = [], []
-    for name, selection, method in [('main', None, 'volume'), ('random', 'random-fixture', 'random24')]:
+    for name, selection, method in [('main', None, 'volume'), ('fixed', 'top24-fixture', 'fixed_fixture')]:
         pc, ks = _bundles(saved, tmp_path, name, selection, method)
         comp.append(pc)
         traffic.append(analysis.export(analysis.classify(pc, ks, rule), tmp_path / f'tc-{name}'))
@@ -97,7 +97,7 @@ def test_saved_rule_roles_and_shared_overall(bundles, registry):
     traffic, comp = bundles
     data, provenance = build_port_details([analysis.load_bundle(p) for p in traffic], comp[::-1], registry)
     assert 'web_saved' in data['classes'] and 'web' not in data['classes']
-    assert len(data['targets']) == 4  # one Overall, two volume prefixes, one random prefix
+    assert len(data['targets']) == 4  # one Overall, two volume prefixes, one external prefix
     assert [list(method) for method in data['prefixes']] == [[A, B], [A]]
     assert data['prefixes'][0][A] != data['prefixes'][1][A]
     assert provenance['compositions'][0]['composition_sha256'] == sha256_file(comp[0] / 'composition.csv')
@@ -163,7 +163,7 @@ def test_provenance_validation(bundles, tamper):
         with (comp[0] / 'composition.csv').open('a') as stream:
             stream.write('tampered')
     elif tamper == 'row_identity':
-        _edit_csv(comp[0] / 'composition.csv', lambda rows: rows[0].update(selection_method='random24'))
+        _edit_csv(comp[0] / 'composition.csv', lambda rows: rows[0].update(selection_method='fixed_fixture'))
         _rebind_composition(traffic[0], comp[0])
     else:
         path = traffic[0] / 'summary.json'

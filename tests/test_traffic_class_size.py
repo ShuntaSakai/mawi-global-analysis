@@ -360,25 +360,25 @@ def test_compare_methods_rejects_different_overall_even_with_verified_output_has
     root = inputs[0]
     _selection_run(root)
     ks = ks_analysis.export_results(ks_analysis.analyze_run(
-        root, 'fixture', 'baseline', selection_run='random-fixture'), tmp_path / 'ks-random')
+        root, 'fixture', 'baseline', selection_run='top24-fixture'), tmp_path / 'ks-top24')
     port_rule = _saved_yaml(tmp_path, inputs[2], 'service_port_rule')
     class_rule = _saved_yaml(tmp_path, inputs[3], 'class_rule')
     volume = tmp_path / 'volume'
     assert aggregate(inputs, volume) == 0
-    for method, selection_ks in (('random24', ks), ('flow_count', inputs[1])):
+    for method, selection_ks in (('fixed_fixture', ks), ('flow_count', inputs[1])):
         composition, _ = pc.run_bundle(root, 'fixture', None, tmp_path / f'pc-{method}',
                                         selection_method=method, ks_bundle=selection_ks, rule_path=port_rule)
         traffic_class = tc.export(tc.classify(composition, selection_ks, class_rule), tmp_path / f'tc-{method}')
         assert aggregate((root, selection_ks, composition, traffic_class), tmp_path / method) == 0
-    random = tmp_path / 'random24'
+    external = tmp_path / 'fixed_fixture'
     out = tmp_path / 'comparison'
-    args = ['render', '--input', str(volume), '--input', str(tmp_path / 'flow_count'), '--input', str(random),
-            '--method', 'random24', '--prefix', SEL, '--output', str(out)]
+    args = ['render', '--input', str(volume), '--input', str(tmp_path / 'flow_count'), '--input', str(external),
+            '--method', 'fixed_fixture', '--prefix', SEL, '--output', str(out)]
     assert main(args) == 0
     assert {r['selection_method'] for r in rows(out / 'selection_method_stats.csv')} == {
-        'volume', 'flow_count', 'random24'}
+        'volume', 'flow_count', 'fixed_fixture'}
     data = dashboard_data(out)
-    assert data['initial']['prefix'] == SEL and data['initial']['method'] == 'random24'
+    assert data['initial']['prefix'] == SEL and data['initial']['method'] == 'fixed_fixture'
     assert [(m['name'], p['prefix']) for m in data['methods'] for p in m['prefixes']].count(('volume', A)) == 1
     assert any(p['prefix'] == A for m in data['methods'] if m['name'] == 'flow_count' for p in m['prefixes'])
     assert set(data['overall']) == {'frequencies', 'classes'}
@@ -386,13 +386,13 @@ def test_compare_methods_rejects_different_overall_even_with_verified_output_has
     # Each coincident coordinate carries a mark for each of the two methods.
     assert scatter.count(f'flow_count / {A} / n=15') == 2
     assert scatter.count(f'volume / {A} / n=15') == 2
-    freq = random / 'class_frequencies.csv'
+    freq = external / 'class_frequencies.csv'
     lines = freq.read_text().splitlines()
     fields = lines[1].split(',')
     fields[-1] = str(int(fields[-1]) + 1)
     lines[1] = ','.join(fields)
     freq.write_text('\n'.join(lines) + '\n')
-    update_summary(random, lambda s: s['files'][freq.name].update(sha256=sha256_file(freq)))
+    update_summary(external, lambda s: s['files'][freq.name].update(sha256=sha256_file(freq)))
     args[-1] = str(tmp_path / 'mismatch')
     assert main(args) == 1
     assert not (tmp_path / 'mismatch').exists()

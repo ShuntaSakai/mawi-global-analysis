@@ -33,12 +33,11 @@ byte-identical scale-outs:
   aggregates partitions in parallel with the unchanged `flow.py` and merges by
   original record index. `flows.csv` and `flow_manifest.json` equal the
   single-process cache (same fingerprint); `flow_partition_run.json` records the
-  run. `flow_stage.py` is deliberately unchanged because Random's implementation
-  identity hashes it. No-timeout profiles only.
+  run. `flow_stage.py` is deliberately unchanged to preserve saved artifact identities. No-timeout profiles only.
 - `streaming_stages.py` replaces the whole-table reads of membership,
   scan-stats, scan-labels and the label-artifact check (1e6-row chunks, sender
   buckets for scan windows). `membership.py`, `scan_windows.py` and
-  `scan_labels.py` are unchanged (hashed by two-stage and Random identities).
+  `scan_labels.py` are unchanged (covered by saved implementation identities).
   `scripts/verify_streaming_stages.py` rebuilds a finished run's artifacts and
   compares hashes.
 
@@ -155,17 +154,20 @@ be reported with its actual environment, inputs, manifest, and review result.
 - Existing result artifacts and executed notebooks are evidence to inspect,
   not by themselves proof of real-data validation or scientific findings.
 
-## Random /24 control selection (2026-12-07)
+## Flow and packet top 30 observed /24s
 
-The saved-canonical selector ranks all observed IPv4 TCP/UDP endpoint /24s by
-SHA-256 and selects 30 per dataset. It takes the canonical CSV and its flow
-manifest directly, records schema v2 provenance, and publishes the success
-manifest last. See [the Random guide](../guide/random-prefix-selection.md).
+`mawi_global_analysis.ranked_prefix_selection` reads a saved no-timeout
+`flows-v4` cache and ranks all observed IPv4 TCP/UDP endpoint /24s by their
+exact source-or-destination flow and packet totals. The distinct rankings use
+numeric address order for ties. Batch generation shares one SQLite population
+and one membership pass per reconstruction. The selector records both native
+and normalized membership and publishes each success manifest last.
 
-Synthetic tests cover MAWI and CAIDA dataset IDs, exact membership totals,
-reconstruction and tamper checks, KS aggregation and all 30 CDF panels, and the
-sibling repository's CLI with a synthetic PCAP in its MAWI time window.
-Real MAWI and CAIDA Random30 selections and resource use are unverified.
+The four current methods are volume, two-stage flow count, top /24 by flow
+count and top /24 by packet count. See [the ranked selection guide](../guide/ranked-prefix-selection.md)
+for reuse of saved Service Port v3 and Phase 1/2 bundles and MAWI/CAIDA execution.
+The new rankings have fixture evidence. Runtime and disk usage on the full
+production captures remain unmeasured.
 
 ## Original-length byte counts (2026-12-01)
 
@@ -189,7 +191,7 @@ flow-count orders plus a sort-switching offline HTML (`render`). Synthetic tests
 only (`tests/test_flow_size_ks.py`); the 202604081400 baseline run has not been
 processed with it here. See [the flow-size KS guide](../guide/flow-size-ks.md).
 `aggregate --selection-run <run>` takes the selected native prefixes from another
-run (two-stage Aguri, Random /24) while Overall and flows stay those of `--run`;
+run (two-stage Aguri or ranked /24) while Overall and flows stay those of `--run`;
 per-prefix flow counts must match that run's native edges.
 散布図は新方針（ポート構成の集計 → 通信分類 → ヒートマップ・100%積み上げ横棒・散布図ダッシュボード）で作り直す予定。
 
@@ -215,7 +217,7 @@ undetermined 3.6%, equal 0.5%, preferred 0.1%. No scientific conclusion is recor
 `mawi_global_analysis.traffic_class` classifies a port-composition-v2 bundle with
 the hand-curated table `configs/traffic-classes.yaml` (`classify`) and renders
 per-method heatmaps and 100% stacked bars plus one scatter dashboard for up to
-three selection methods (`render`). The scatter's two axes are chosen in the page
+four selection methods (`render`). The scatter's two axes are chosen in the page
 from D, top class share, x*, flows, packets and bytes (opens on D versus top class
 share; count axes logarithmic). `classify` stops unless flows, packets and bytes of
 Overall and every prefix equal the KS bundle (2026-12-10). Synthetic

@@ -163,27 +163,30 @@ records without relaxing the direct-prime comparator. See
 [the two-stage guide](../guide/aguri-two-stage.md) for unavoidable old-wire and
 scheduling differences, immutable contracts and evidence limits.
 
-## Random /24 control selection
+## Flow- and packet-ranked observed /24 selection
 
-For each dataset, take the set of /24 networks containing either endpoint of a
-saved canonical IPv4 TCP/UDP flow. Use every observed /24 with equal treatment,
-no traffic minimum, no traffic-based weighting, and no scan removal. Other
-selection runs are independent and may share prefixes and flows with this
-group. IPv4 /24s with one observed flow are eligible.
+Use saved no-timeout `flows-v4` canonical IPv4 TCP/UDP flows. The population
+is all distinct /24 networks seen at either endpoint. For each network, count
+flows and sum their canonical packet and original-frame byte counts using
+source OR destination membership. Count a flow once when both endpoints share
+a /24 and once in each when they differ. All observed networks are eligible,
+including single-flow networks. Apply no traffic minimum or scan removal.
+Selections are independent and may overlap with each other and Aguri runs.
 
-SHA-256 rank version 1 with seed 20260408 selects exactly 30 distinct /24s
-without replacement. Stop if the population is smaller than 30. The member
-set and ranks depend on the population, independent of input order, chunking
-and observation frequency. The same rules apply across capture datasets.
-The Random run manifest schema v2 records this condition and its canonical
-input, membership, and selection provenance.
+Rank by exact flow count or exact packet count, descending, breaking ties by
+ascending numeric network address. Select exactly 30 per basis and stop below
+30 candidates. The same protocol scope and algorithm apply on MAWI and CAIDA.
+The two rankings can share one disk-backed aggregation and one membership pass,
+with reconstruction before publishing each success manifest. Schema
+`ranked-prefix-selection-run-v1` binds the canonical input, totals, ranking,
+and both membership scopes.
 
-Native /24-/32 selections and fixed /24 controls can differ in length, count,
-and sample size. For KS comparisons, use the baseline run's canonical CSV for
-Random selection and use the same Overall for each mode. For protocol
-composition, use a common PCAP and observation window with native src OR dst
-membership and all IPv4 protocols; candidate scope remains TCP/UDP. See
-[the Random guide](../guide/random-prefix-selection.md).
+Use the same canonical CSV and capture identity for ranked selection and KS
+Overall. Flow count and packet count are separate rankings, with byte totals
+recorded for downstream checks. Native Aguri runs can differ in length, count,
+and population size. The separate protocol-composition repository uses the
+ledger and the same capture/window for all-IPv4-protocol aggregation. See
+[the ranked selection guide](../guide/ranked-prefix-selection.md).
 
 ## Flow-size KS versus Overall (native prefixes)
 

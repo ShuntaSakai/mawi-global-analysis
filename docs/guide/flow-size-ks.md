@@ -35,26 +35,28 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
   --input results/202604081400/flow-size-ks-<baseline run名>
 ```
 
-### 別のrunの選定を使う（フロー数基準・Random /24）
+### 別のrunの選定を使う（フロー数基準・上位 /24）
 
-`--selection-run <run名>` を付けると、選定Prefixだけをそのrun（2段階Aguri、Random /24など）の
+`--selection-run <run名>` を付けると、選定Prefixだけをそのrun（2段階Aguri、上位 /24など）の
 `prefixes.csv`（`selected_for_analysis`）から読み、Overallと全フローは `--run` のrunから読む。
-3つの選び方で同じOverall・同じフロー定義を使えるので、Dを公平に比べられる。
+4つの選び方で同じOverall・同じフロー定義を使えるので、Dを公平に比べられる。
 
 - 選定runは `run_manifest.json` の `status=success`、`dataset_id` 一致、`artifacts.prefixes` /
   `artifacts.flow_prefix_membership` のpathとsha256の記録が必要。`prefixes.csv` は常にsha256を照合する。
-- 選定runのflowキャッシュやPCAPハッシュは照合しない（古いflowスキーマで選定したrunも使える）。
+- 上位 /24 は、選定とOverallのcanonical CSVと入力キャプチャのSHA-256が一致する場合に使える。
+  既存のAguri選定では古いflowスキーマの台帳も利用できる。
 - 所属は `--run` のフローから src OR dst で再計算し、Prefixごとのフロー数が選定runのnative辺の数と
   一致しなければ停止する（両キャッシュのフロー集合が違うことを意味する）。flow_idの一致は
-  `summary.json` の `provenance.selection_run.membership_flow_ids_match` に記録するだけで、停止はしない。
+  `summary.json` の `provenance.selection_run.membership_flow_ids_match` に記録し、
+  上位 /24 の選定runでは不一致の場合に停止する。
 - 選定runの名前・manifestとledgerのsha256・選定方法は `provenance.selection_run` に記録する。
-- [Random /24](random-prefix-selection.md) はMAWI・CAIDA共通で各30件を選定する。
-  `baseline` と同じcanonical CSVをRandom選定に渡す。1フローしか持たないPrefixも
+- [上位 /24](ranked-prefix-selection.md) はMAWI・CAIDA共通で各30件を選定する。
+  `--run` と同じcanonical CSVを選定に渡す。1フローしか持たないPrefixも
   集計・作図され、他の選定方式とPrefixや所属フローが重複し得る。
 
 ```bash
 # DATASET は選定時と同じローカルIDを使う
-RUN=random24-n30-s20260408
+RUN=top24-flow-n30  # パケット数順は top24-packet-n30
 KS_OUTPUT="results/$DATASET/flow-size-ks-$RUN"
 uv run python -m mawi_global_analysis.flow_size_ks aggregate \
   --root "$PWD" --dataset "$DATASET" --run baseline --selection-run "$RUN" \
@@ -64,6 +66,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render --input "$KS_OUTPUT"
 
 - コマンドはリポジトリのルートで実行する（`--input` などの相対パスは現在のディレクトリから解釈される）。
 - `--skip-content-hash` は大きな入力CSVのSHA-256照合だけを省略する（行数・所属の照合は行う）。
+  上位 /24 とOverallのcanonical CSVの実ファイル照合は、この指定時も行う。
 - 出力先が既にあれば上書きせず停止する。`render` は一時ディレクトリに全ファイルを作ってから
   `figures/` へ一括で移すので、途中で失敗しても中途半端な出力は残らない。
 - `render` の既定の出力先は集計結果ディレクトリ内の `figures/`（`--figures` で変更可）。
@@ -83,7 +86,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render --input "$KS_OUTPUT"
 
 ## 図
 
-- 4列のパネル（Randomの30件なら8行）。各パネルにOverall（灰）とPrefix（青）のECDFを
+- 4列のパネル（30件なら8行）。各パネルにOverall（灰）とPrefix（青）のECDFを
   `matplotlib.axes.Axes.ecdf(weights=度数)` で描く。x軸は対数で全パネル共通。
 - x* の位置に、2本のCDFの差（= D）を赤い縦線で示す。
 - 見出しは「Prefix」「D・x*・n（フロー数）」。順位の番号はIPv4アドレスと紛らわしいので付けない（順位はダッシュボードの表で確認する）。D=0（分布が一致）のときは x* を示さない。並び順は降順、同値はネットワークアドレス順。
@@ -110,5 +113,5 @@ x* = 1 で Prefix 側の F(1) = 1 となるため、Overallの度数だけで決
 
 ## 証拠の範囲
 
-合成データでRandom 30件の集計、CDFパネルとPDF・PNG・HTMLの生成を検証した。
+合成データで上位 /24 両方式の30件集計、CDFパネルとPDF・PNG・HTMLの生成を検証した。
 今回の条件でのMAWI・CAIDA実データの集計と結果の確認は別途行う。

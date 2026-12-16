@@ -234,8 +234,8 @@ def _save_run(root, dataset, flow_specs, prefixes):
     return root, run / 'run_manifest.json', tables
 
 
-def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fixture', flow_specs=FLOWS):
-    """Random-like run: only prefixes.csv and native membership with sha256."""
+def _selection_run(root, name='top24-fixture', prefixes=(SEL,), *, dataset='fixture', flow_specs=FLOWS, flow_id_prefix='f'):
+    """External fixture run: only prefixes.csv and native membership with sha256."""
     import ipaddress
     run = root / 'results' / dataset / name
     run.mkdir(parents=True)
@@ -246,7 +246,7 @@ def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fix
         net = ipaddress.ip_network(prefix)
         for i, (src, _, dst, *_rest) in enumerate(flow_specs):
             if ':' not in src and (ipaddress.ip_address(src) in net or ipaddress.ip_address(dst) in net):
-                edges.append((f'f{i}', 'native', prefix, True, False))
+                edges.append((f'{flow_id_prefix}{i}', 'native', prefix, True, False))
     membership = pd.DataFrame(edges, columns=['flow_id', 'analysis_scope', 'analysis_prefix',
                                               'src_match', 'dst_match'])
     artifacts = {}
@@ -255,7 +255,7 @@ def _selection_run(root, name='random-fixture', prefixes=(SEL,), *, dataset='fix
         frame.to_csv(path, index=False)
         artifacts[key] = {'path': str(path), 'row_count': len(frame), 'sha256': sha256_file(path)}
     (run / 'run_manifest.json').write_text(json.dumps(dict(
-        schema_version='random-prefix-selection-run-v2', status='success', dataset_id=dataset,
+        schema_version='selection-fixture-v1', status='success', dataset_id=dataset,
         artifacts=artifacts, selection={'method': 'synthetic'})))
 
 
@@ -400,8 +400,8 @@ def test_flow_detail_is_optional_and_consistent(saved, tmp_path):
 def test_overall_digest_is_independent_of_selection(saved, tmp_path):
     _selection_run(saved[0])
     main_out, _ = _export(saved, tmp_path, name='main')
-    sel_out, result = _export(saved, tmp_path, name='sel', selection_run='random-fixture',
-                              selection_method='random24')
+    sel_out, result = _export(saved, tmp_path, name='sel', selection_run='top24-fixture',
+                              selection_method='fixed_fixture')
     assert list(result.prefixes) == [SEL]
     digest = [json.loads((p / 'summary.json').read_text())['overall']['composition_sha256']
               for p in (main_out, sel_out)]
@@ -418,23 +418,23 @@ def _ks_bundle(saved, tmp_path, name, selection_run=None):
 
 def test_ks_bundle_supplies_selection_run_and_totals_match(saved, tmp_path):
     _selection_run(saved[0])
-    bundle = _ks_bundle(saved, tmp_path, 'ks-random', 'random-fixture')
+    bundle = _ks_bundle(saved, tmp_path, 'ks-top24', 'top24-fixture')
     out, result = analysis.run_bundle(saved[0], 'fixture', None, tmp_path / 'pc', chunksize=2,
-                                      selection_method='random24', ks_bundle=bundle)
-    assert (result.run_name, result.selection_run) == ('baseline', 'random-fixture')
+                                      selection_method='fixed_fixture', ks_bundle=bundle)
+    assert (result.run_name, result.selection_run) == ('baseline', 'top24-fixture')
     stats = pd.read_csv(out / 'prefix_summary.csv', dtype=str, keep_default_na=False).set_index('prefix')
     assert stats.loc[SEL].ks_match == 'True'
     ks_stats = pd.read_csv(bundle / 'prefix_stats.csv').set_index('prefix')
     assert int(stats.loc[SEL].flows) == ks_stats.loc[SEL].flow_count
     assert float(stats.loc[SEL].ks_distance) == ks_stats.loc[SEL].ks_distance
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['ks_consistency']['ks_bundle']['selection_run'] == 'random-fixture'
+    assert summary['ks_consistency']['ks_bundle']['selection_run'] == 'top24-fixture'
 
 
 def test_ks_bundle_mismatches_stop(saved, tmp_path):
     _selection_run(saved[0])
     _selection_run(saved[0], name='other-fixture', prefixes=(SEL, A))
-    bundle = _ks_bundle(saved, tmp_path, 'ks-random', 'random-fixture')
+    bundle = _ks_bundle(saved, tmp_path, 'ks-top24', 'top24-fixture')
     with pytest.raises(ValueError, match='selection run mismatch'):
         _analyze(saved, run=None, ks_bundle=bundle, selection_run='other-fixture')
     with pytest.raises(ValueError, match='run mismatch'):
@@ -442,7 +442,7 @@ def test_ks_bundle_mismatches_stop(saved, tmp_path):
     # A KS bundle of the main run's own selection has no selection run.
     plain = _ks_bundle(saved, tmp_path, 'ks-plain')
     with pytest.raises(ValueError, match='selection run mismatch'):
-        _analyze(saved, ks_bundle=plain, selection_run='random-fixture')
+        _analyze(saved, ks_bundle=plain, selection_run='top24-fixture')
     # Totals are compared, and the bundle itself is hash-checked.
     stats = pd.read_csv(plain / 'prefix_stats.csv', dtype=str)
     stats.loc[0, 'flow_count'] = '999'
@@ -455,8 +455,8 @@ def test_ks_bundle_mismatches_stop(saved, tmp_path):
     with pytest.raises(ValueError, match='KS bundle totals differ'):
         _analyze(saved, ks_bundle=plain)
     # Same names but a regenerated selection ledger: input hashes must match.
-    fresh = _ks_bundle(saved, tmp_path, 'ks-random-2', 'random-fixture')
-    run = saved[0] / 'results/fixture/random-fixture'
+    fresh = _ks_bundle(saved, tmp_path, 'ks-top24-2', 'top24-fixture')
+    run = saved[0] / 'results/fixture/top24-fixture'
     manifest = json.loads((run / 'run_manifest.json').read_text())
     manifest['note'] = 'regenerated'
     (run / 'run_manifest.json').write_text(json.dumps(manifest))
@@ -477,11 +477,11 @@ def test_invalid_syn_receiver_and_method_stop(saved):
 
 def test_cli(saved, tmp_path, capsys):
     _selection_run(saved[0])
-    bundle = _ks_bundle(saved, tmp_path, 'ks-random', 'random-fixture')
+    bundle = _ks_bundle(saved, tmp_path, 'ks-top24', 'top24-fixture')
     args = ['aggregate', '--root', str(saved[0]), '--dataset', 'fixture', '--ks-bundle', str(bundle),
-            '--selection-method', 'random24', '--output', str(tmp_path / 'cli'), '--chunksize', '1']
+            '--selection-method', 'fixed_fixture', '--output', str(tmp_path / 'cli'), '--chunksize', '1']
     assert main(args) == 0
-    assert 'selection run random-fixture' in capsys.readouterr().out
+    assert 'selection run top24-fixture' in capsys.readouterr().out
     assert main(args) == 1
     assert main(['aggregate', '--root', str(saved[0]), '--dataset', 'fixture', '--selection-method',
                  'volume', '--output', str(tmp_path / 'no-run')]) == 1

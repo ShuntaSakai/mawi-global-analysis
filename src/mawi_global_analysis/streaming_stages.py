@@ -15,7 +15,7 @@ chunks and write CSVs that are byte-identical to the whole-table code:
 
 ``membership.py``, ``scan_windows.py`` and ``scan_labels.py`` are deliberately
 not modified: their checksums are part of recorded implementation identities
-(Aguri two-stage caches, Random runs).
+(Aguri two-stage caches and saved selection runs).
 
 Memory is bounded by one chunk, plus, for scan statistics, the SYN-initiated
 flows of one sender bucket.  When ``flow_id`` is not integer-typed (never the

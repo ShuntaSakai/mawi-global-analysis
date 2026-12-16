@@ -76,7 +76,7 @@ dpkt が解析できない。`flow.py` は記録長が元の長さより短い�
   scan-labels と保存済みラベルの検証は `flows.csv` を 100 万行ずつ読み、
   全体を読む実装とバイト単位で同一の CSV を書く。`membership.py`・
   `scan_windows.py`・`scan_labels.py` は変更していない（そのハッシュが
-  2 段階 Aguri と Random の実装識別に入っているため）。
+  2 段階 Aguri の実装識別に入っているため）。
   `scripts/verify_streaming_stages.py` は既存 run の成果物を作り直して比べる。
 
 ### 実データでの検証（2026-12-09〜10）
@@ -137,9 +137,8 @@ dpkt が解析できない。`flow.py` は記録長が元の長さより短い�
 - **日本語フォント**：2 台目には TeX Live も fontconfig も無い。原ノ味角ゴシック
   （`HaranoAjiGothic-Regular.otf`）を `~/fonts/` に置き、`render` に `--font-file` で渡した
   （CTAN の `fonts/haranoaji.zip` から取り出せる）。
-- **実行中の `git pull`**：Random は終了時に実装識別（`aguri_two_stage/stage.py` を含む）が
-  開始時と同じかを確かめる。Random の実行中にコードを更新する場合は、`git worktree` で別の作業
-  ディレクトリを作り、そちらから他の処理を動かす（`--root` は元のリポジトリのまま）。
+- **実行中のコード更新**：上位 /24 選定は開始時と終了時の実装SHA-256を照合する。
+  実行に使うコードは公開完了まで固定する。
 - **同じコマンドの二重実行**：出力先の有無は開始時に確かめ、最後に一時ディレクトリから名前を
   変える。同じ出力先へのコマンドを 2 つ同時に流すと、後から終わった方が `Directory not empty`
   で失敗する（先に終わった方の出力は完全。`summary.json` の `files` のハッシュで確認できる）。
@@ -157,7 +156,13 @@ dpkt が解析できない。`flow.py` は記録長が元の長さより短い�
 
 区画化の直後が最も空きが少ない（約 145 GiB の見込み）。集計を終えた区画のファイルはその場で消える。
 
-### 15 分の手順（2 台目、各工程を tmux で）
+### 15 分の保存済み結果から4方式を比較
+
+既存のMPLSデカプセル化済みキャプチャ、canonical CSV、通信量基準と2段階Aguriの
+成果物をそのまま使う。[CAIDA PC用の設定と共通コマンド](ranked-prefix-selection.md#caida-pc)
+で上位 /24 の2方式を生成し、Service Port v3で4方式のダッシュボードを作る。
+
+### 過去の15分データの準備記録（2 台目）
 
 ```bash
 cd ~/mawi-global-analysis
@@ -171,8 +176,7 @@ FONT=~/fonts/HaranoAjiGothic-Regular.otf
 /usr/bin/time -v -o $LOG/decap.time.log uv run python scripts/decap_mpls.py --input $SRC --output $DECAP
 python3 -m json.tool $DECAP.mpls_decap.json   # tool_version、original_length_policy、source_sha256、件数
 
-# 2. 1 台目のコピーの sha256sum が source_sha256 と一致することを確かめてから元を削除
-rm $SRC
+# 2. 元PCAPの sha256sum を source_sha256 と照合
 
 # 3. パイプライン（フロー生成は分割処理、Aguri3 は標準入力、後段は分割読み込み）
 /usr/bin/time -v -o $LOG/pipeline.time.log uv run python run_pipeline.py \
@@ -180,48 +184,9 @@ rm $SRC
   --run-name agurim-ipv4-tcp-udp-v4 --flow-partitions 256 --flow-workers 96
 FLOWS=$(ls $PWD/data/$D/processed/flows/tcp-udp-no-timeout-*/flows.csv)
 
-# 4. 2 段階 Aguri（flow）と Random を別々の tmux ウィンドウで同時に
-uv run python -m mawi_global_analysis.aguri_two_stage run --root "$PWD" --dataset $D --flows "$FLOWS" \
+# 4. 保存済みcanonicalから2段階 Aguriのflow条件を生成した当時のコマンド
+uv run python -m mawi_global_analysis.aguri_two_stage run --root "$PWD" --dataset "$D" --flows "$FLOWS" \
   --build-dir "$PWD/build/agurim-two-stage-linux-packed-v2" --mode flow --run canonical-2stage-flow-t1-h0
-uv run python -m mawi_global_analysis.random_prefix_selection run --root "$PWD" --dataset $D \
-  --flows "$FLOWS" --seed 20260408 --chunksize 100000 --run random24-n30-s20260408
-
-# 5. KS（Overall と flows は常にパイプラインの run）と図
-uv run python -m mawi_global_analysis.flow_size_ks aggregate --root "$PWD" --dataset $D \
-  --run agurim-ipv4-tcp-udp-v4 --output $R/flow-size-ks-agurim-ipv4-tcp-udp-v4
-for S in canonical-2stage-flow-t1-h0 random24-n30-s20260408; do
-  uv run python -m mawi_global_analysis.flow_size_ks aggregate --root "$PWD" --dataset $D \
-    --run agurim-ipv4-tcp-udp-v4 --selection-run $S --output $R/flow-size-ks-$S
-done
-SELS="agurim-ipv4-tcp-udp-v4 canonical-2stage-flow-t1-h0 random24-n30-s20260408"
-for S in $SELS; do uv run python -m mawi_global_analysis.flow_size_ks render --input $R/flow-size-ks-$S --font-file "$FONT"; done
-
-# 6. 通信構成（3 本同時。ブロックは 1 回だけ流す）
-for pair in agurim-ipv4-tcp-udp-v4:volume canonical-2stage-flow-t1-h0:flow_count random24-n30-s20260408:random24; do
-  S=${pair%%:*}; M=${pair##*:}
-  uv run python -m mawi_global_analysis.port_composition aggregate --root "$PWD" --dataset $D \
-    --ks-bundle $R/flow-size-ks-$S --selection-method $M --output $R/port-composition-$S > $LOG/port-$S.log 2>&1 &
-done; wait
-
-# 7. 通信クラス（IANA 登録簿は MAWI と同じ保存物を使う）
-for S in $SELS; do
-  uv run python -m mawi_global_analysis.traffic_class classify --composition $R/port-composition-$S \
-    --ks-bundle $R/flow-size-ks-$S --rule configs/traffic-classes.yaml --output $R/traffic-class-$S-classes-v2
-done
-uv run python -m mawi_global_analysis.traffic_class render \
-  $(for S in $SELS; do echo --input $R/traffic-class-$S-classes-v2; done) \
-  $(for S in $SELS; do echo --composition $R/port-composition-$S; done) \
-  --iana-registry data/iana/20261210T064122Z/service-names-port-numbers.csv --font-file "$FONT" \
-  --output $R/traffic-class-figures-port-details-classes-v2
-
-# 8. クラス別のフローサイズ（3 本同時）とレポート
-for S in $SELS; do
-  uv run python -m mawi_global_analysis.traffic_class_size aggregate --root "$PWD" --ks-bundle $R/flow-size-ks-$S \
-    --composition $R/port-composition-$S --traffic-class $R/traffic-class-$S-classes-v2 \
-    --output $R/traffic-class-size-$S > $LOG/size-$S.log 2>&1 &
-done; wait
-uv run python -m mawi_global_analysis.traffic_class_size render \
-  $(for S in $SELS; do echo --input $R/traffic-class-size-$S; done) --traffic-class web --output $R/traffic-class-size-report
 ```
 
 - 手順 3 の間は `free -g` と `df -h ~` を見る。ワーカー 1 つは約 1 GiB を使う見込みで、
@@ -229,5 +194,4 @@ uv run python -m mawi_global_analysis.traffic_class_size render \
 - 区画化の作業ディレクトリは既定でキャッシュの隣（`.partition-scratch-…`）にでき、終わると消える。
   `/tmp` は tmpfs なので `--flow-scratch` に指定しない。
 - 手順 3 の後、`flow_manifest.json` の `skipped_packet_counts` と `flow_partition_run.json` を確認する。
-- 論文用に Mac へ写すのは、KS 3 本（`figures/` を含む）、`traffic-class-figures-port-details-classes-v2`、
-  `traffic-class-size-report`。MAWI と同じ構成。
+- 現行の比較では、KSの4方式と上位 /24 選定ガイドの統合ダッシュボードを使う。
