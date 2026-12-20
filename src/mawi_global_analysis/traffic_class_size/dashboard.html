@@ -80,6 +80,14 @@ th[aria-sort=descending] .sort::after { content:' ↓' }
 .details { display:grid; gap:.65rem; font-size:.88rem; overflow-wrap:anywhere }
 .details pre { overflow:auto; max-height:19rem; background:#f1f5f8; padding:.7rem; margin:.4rem 0 0 }
 summary { cursor:pointer; font-weight:600 }
+@media (prefers-color-scheme:dark) {
+  :root { color-scheme:dark; --paper:#192535; --ground:#101923; --ink:#edf4fa; --muted:#b7cadb;
+    --rule:#42566b; --accent:#8dcfff; --blue-tint:#263f58 }
+  input[type=search],select,th,.details pre,.bar { background:var(--ground) }
+  .chart .grid { stroke:var(--rule) }
+  .positive { color:#74dfba }
+  .negative { color:#ff9990 }
+}
 @media (max-width:900px) { .figures { grid-template-columns:1fr; gap:0 } .controls { grid-template-columns:1fr 1fr } }
 @media (max-width:640px) { .scatter-layout { grid-template-columns:1fr } #scatter-chart { height:330px } }
 @media (max-width:440px) { .controls { grid-template-columns:1fr } }

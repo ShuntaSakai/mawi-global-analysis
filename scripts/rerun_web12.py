@@ -2,12 +2,15 @@
 import argparse
 from collections import Counter
 from datetime import datetime
+from ipaddress import IPv4Network
 import json
 from pathlib import Path
+import tempfile
 
-from mawi_global_analysis.flow_size_ks import analysis as ks, figure
+from mawi_global_analysis.flow_size_ks import analysis as ks, dashboard as ks_dashboard, figure
 from mawi_global_analysis.hashing import sha256_file
 from mawi_global_analysis.port_composition import analysis as pc
+from mawi_global_analysis.ranked_prefix_selection import ranking, run as ranked
 from mawi_global_analysis.traffic_class import analysis as tc
 from mawi_global_analysis.traffic_class.dashboard import render_all
 from mawi_global_analysis.traffic_class.iana_registry import load_registry
@@ -36,16 +39,17 @@ def read(path):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
-def preflight(root, dataset, flows, paths):
+def preflight(root, dataset, flows, paths, hashes=None, reference=None):
     source = ks._input_paths(root, dataset, BASE)
     for key in ('run_manifest', 'flows', 'prefixes', 'flow_prefix_membership'):
         require(key in source and source[key].is_file(), f'{key} in {source["run_manifest"]}')
     require(source['flows'].resolve() == flows.resolve(), flows)
-    hashes = {}
+    hashes = {} if hashes is None else hashes
     for key, path in source.items():
+        if key in hashes:
+            continue
         log(f'Hashing {path}')
         hashes[key] = sha256_file(path)
-    reference = None
     for method, path in paths.items():
         log(f'Checking {method} {path}')
         figure.load_bundle(path)
@@ -70,7 +74,15 @@ def preflight(root, dataset, flows, paths):
         require(selection in expected, selection)
         history = pc._saved_selection_history(bundle)
         if method.startswith('top24'):
-            require(history['canonical_flows_sha256'] == hashes['flows'], method)
+            details = history['selection']
+            networks = [IPv4Network(prefix) for prefix in bundle['selected_prefixes']]
+            require(len(set(networks)) == len(networks) == details['count'] == ranking.SELECTION_COUNT
+                    and all(net.prefixlen == 24 for net in networks)
+                    and details['sha256'] == ranking.selection_hash(
+                        details['mode'], (int(net.network_address) for net in networks)), method)
+            require(history['canonical_flows_sha256'] == hashes['flows']
+                    and history['capture_sha256'] == prov['source_input_sha256']
+                    and history['selection']['prefixes'] == bundle['selected_prefixes'], method)
         if ks._selection_manifest_missing(root, dataset, selection):
             log(f'{selection}: missing manifest, using verified KS selection history')
             continue
@@ -78,11 +90,16 @@ def preflight(root, dataset, flows, paths):
         current = read(manifest)
         require(current['status'] == 'success' and current['dataset_id'] == dataset
                 and current.get('run_name', selection) == selection, manifest)
+        if method.startswith('top24'):
+            require(current['schema_version'] == history['schema_version']
+                    and current['selection'] == history['selection']
+                    and current['input']['sha256'] == history['capture_sha256']
+                    and current['validated_inputs']['source']['csv_sha256'] == hashes['flows'], manifest)
         for key in ('prefixes', 'flow_prefix_membership'):
             entry = current['artifacts'][key]
             require(entry['sha256'] == history[key + '_sha256'] == sha256_file(root / entry['path']), key)
         if sha256_file(manifest) != history['manifest_sha256']:
-            log(f'{selection}: manifest changed, identical ledgers, aggregate will check membership')
+            log(f'{selection}: manifest changed, identical ledgers, verified historical membership')
     return hashes
 
 
@@ -105,7 +122,14 @@ def check_summary(summary, inputs, method, bundle):
     require(summary['selection_method'] == method and summary['selected_prefixes'] == prefixes, method)
     require(size.saved_class_rule(summary['class_rule']) == tc.load_rule(RULE)[0]
             and summary['class_rule']['sha256'] == sha256_file(RULE), RULE)
-    require(summary['service_port_rule']['sha256'] == sha256_file(SERVICE), SERVICE)
+    require(summary.get('port_composition_schema', summary['schema_version']) == pc.V3_SCHEMA
+            and summary['service_port_rule']['sha256'] == sha256_file(SERVICE), SERVICE)
+    if 'traffic_class' in inputs or not inputs:
+        provenance = summary['provenance']
+        size._check_provenance(bundle['provenance'], provenance)
+        pc._check_ranked_method(method, provenance)
+        if method.startswith('top24'):
+            require(provenance['selection_run'] == bundle['provenance']['selection_run'], method)
     for name, path in inputs.items():
         require(summary['inputs'][name]['summary_sha256'] == sha256_file(path / 'summary.json'), path)
 
@@ -133,10 +157,14 @@ def compare_old(old, new):
     log(f'{new.method}: Web13 -> Web12 matched Overall + {len(new.prefixes)} prefixes')
 
 
-def aggregate(root, dataset, method, path, out, resume, digest, old):
+def aggregate(root, dataset, method, path, out, resume, digest, old, *, read_only=False):
     comp, classes, sizes = (out / method / name for name in ('composition', 'classes', 'sizes'))
     require(not comp.parent.is_symlink(), comp.parent)
-    comp.parent.mkdir(parents=True, exist_ok=True)
+    if read_only:
+        for folder in (comp, classes, sizes):
+            require(folder.is_dir() and not folder.is_symlink(), folder)
+    else:
+        comp.parent.mkdir(parents=True, exist_ok=True)
     bundle = pc.read_ks_bundle(path)
     inputs = {}
 
@@ -145,7 +173,6 @@ def aggregate(root, dataset, method, path, out, resume, digest, old):
         tc.load_ks(path, saved)
         summary = saved['summary']
         check_summary(summary, {}, method, bundle)
-        size._check_provenance(bundle['provenance'], summary['provenance'])
 
     def check_classes():
         check_summary(tc.load_bundle(classes)['summary'], inputs, method, bundle)
@@ -153,7 +180,6 @@ def aggregate(root, dataset, method, path, out, resume, digest, old):
     def check_sizes():
         saved = report._load(sizes)
         check_summary(saved.summary, inputs, method, bundle)
-        size._check_provenance(bundle['provenance'], saved.summary['provenance'])
         require(saved.summary['canonical_flows_sha256'] == digest, sizes)
         if old:
             previous = report._load(Path(old['path']))
@@ -166,13 +192,20 @@ def aggregate(root, dataset, method, path, out, resume, digest, old):
     def progress(name, count):
         log(f'{method} {name} {count:,}')
 
-    run_step(comp, resume, lambda: pc.run_bundle(
+    def step(folder, build, verify):
+        if read_only:
+            log(f'Checking saved {folder}')
+            verify()
+        else:
+            run_step(folder, resume, build, verify)
+
+    step(comp, lambda: pc.run_bundle(
         root, dataset, None, comp, selection_method=method, ks_bundle=path, class_rule_path=RULE,
         use_saved_selection=True, progress=progress), check_port)
     inputs.update(flow_size_ks=path, port_composition=comp)
-    run_step(classes, resume, lambda: tc.export(tc.classify(comp, path), classes), check_classes)
+    step(classes, lambda: tc.export(tc.classify(comp, path), classes), check_classes)
     inputs.update(traffic_class=classes)
-    run_step(sizes, resume, lambda: size.run_bundle(
+    step(sizes, lambda: size.run_bundle(
         root, path, comp, classes, sizes, use_saved_selection=True, progress=progress), check_sizes)
     return comp, classes, sizes
 
@@ -196,17 +229,78 @@ def check_dashboard(folder, manifest, html, bundles, font, registry=None):
         require(sha256_file(folder / name) == record['sha256'], folder / name)
 
 
+def byte_ks(root, dataset, flows, hashes, reference, font, check_only):
+    results = root / 'results' / dataset
+    name = ranked.DEFAULT_RUNS['byte']
+    selection = results / name
+    path = results / f'flow-size-ks-{name}'
+    manifest = selection / 'run_manifest.json'
+    require(not selection.is_symlink() and not path.is_symlink(), name)
+    if not selection.exists():
+        require(not path.exists(), f'{path} exists without selection')
+        if check_only:
+            source = ranked.validate_inputs(root, dataset, flows)['source']
+            require(source['capture_sha256'] == reference['source_input_sha256']
+                    and source['csv_sha256'] == hashes['flows'], flows)
+            log('Byte selection and KS pending')
+            return
+        log(f'START {selection}')
+        ranked.run_ranked_selection(root, dataset, name, flows, mode='byte')
+        # Fresh publication already reconstructs the selection before publishing.
+    else:
+        log(f'Verifying {manifest}')
+        ranked.verify_run(manifest)
+    data = read(manifest)
+    require(data['selection']['mode'] == 'byte' and data['dataset_id'] == dataset
+            and data['validated_inputs']['source']['path'] == str(flows.resolve())
+            and data['input']['sha256'] == reference['source_input_sha256'], manifest)
+    log(f'VERIFIED {selection}')
+    if check_only and not path.exists():
+        log('Byte KS pending')
+        return
+
+    def check_ks():
+        preflight(root, dataset, flows, {'top24_byte': path}, hashes, reference)
+        history = pc.read_ks_bundle(path)['provenance']['selection_run']
+        require(history['manifest_sha256'] == sha256_file(manifest), path)
+
+    run_step(path, True, lambda: ks.export_results(
+        ks.analyze_run(root, dataset, BASE, selection_run=name), path), check_ks)
+    figures = path / 'figures'
+
+    def check_figures():
+        record = read(figures / 'figures.json')
+        require(record['font'] == font, figures)
+        for key in figure.SORT_KEYS:
+            for kind in ('pdf', 'png'):
+                entry = record['files'][key][kind]
+                require(sha256_file(figures / entry['name']) == entry['sha256'], entry['name'])
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = ks_dashboard.write_dashboard(path, figures, Path(tmp) / 'dashboard.html')
+            require(sha256_file(expected) == sha256_file(figures / 'dashboard.html'), figures)
+
+    if not check_only or figures.exists():
+        run_step(figures, True, lambda: ks_dashboard.render_all(path, font=font), check_figures)
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('site', choices=DATA)
+    parser.add_argument('--with-byte', action='store_true', help='add byte ranking and reuse saved Web12 bundles')
+    parser.add_argument('--rebuild', action='append', default=[],
+                        choices=('volume', 'flow_count', 'top24_flow', 'top24_packet'),
+                        help='recompute this Web12 method under the new output (repeatable)')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check-only', action='store_true')
     mode.add_argument('--resume', action='store_true')
     args = parser.parse_args()
+    if args.rebuild and not args.with_byte:
+        parser.error('--rebuild requires --with-byte')
     root = Path.cwd()
     dataset, suffix = DATA[args.site]
     results = root / 'results' / dataset
-    out = results / 'top24-service-port-v3-web12'
+    out = results / ('top24-service-port-v3-web12-byte' if args.with_byte else 'top24-service-port-v3-web12')
     require(not out.is_symlink(), out)
     require(args.check_only or args.resume or not out.exists(), f'{out} exists, use --resume')
     flows = root / 'data' / dataset / 'processed/flows' / f'tcp-udp-no-timeout-{suffix}' / 'flows.csv'
@@ -233,16 +327,37 @@ def execute(root, dataset, flows, paths, out, args):
         saved = read(previous)
         require(saved['canonical_flows_sha256'] == hashes['flows'], previous)
         for method, entry in saved['inputs'].items():
-            if (Path(entry['path']) / 'summary.json').is_file():
+            if method in paths and (Path(entry['path']) / 'summary.json').is_file():
                 old[method] = entry
     log(f'Preflight complete. Web13 comparisons available: {list(old)}')
+    compositions, classes, sizes = {}, {}, {}
+    pending = dict(paths)
+    if args.with_byte:
+        saved_root = results / 'top24-service-port-v3-web12'
+        require(not saved_root.is_symlink(), saved_root)
+        for method, path in paths.items():
+            if method in args.rebuild:
+                log(f'{method}: Web12 rebuild requested')
+                continue
+            try:
+                compositions[method], classes[method], sizes[method] = aggregate(
+                    root, dataset, method, path, saved_root, True, hashes['flows'], old.get(method), read_only=True)
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise ValueError(f'{method}: {error}. Check inputs or use --rebuild {method}') from error
+            log(f'REUSED {method}')
+            del pending[method]
+        reference = pc.read_ks_bundle(paths['volume'])['provenance']
+        pending['top24_byte'] = byte_ks(root, dataset, flows, hashes, reference, font, args.check_only)
     if args.check_only:
+        log('DONE check-only')
         return
-    classes, sizes, compositions = {}, {}, []
-    for method, path in paths.items():
-        comp, classes[method], sizes[method] = aggregate(
+    for method, path in pending.items():
+        compositions[method], classes[method], sizes[method] = aggregate(
             root, dataset, method, path, out, args.resume, hashes['flows'], old.get(method))
-        compositions.append(comp)
+    order = [*paths, 'top24_byte'] if args.with_byte else list(paths)
+    classes = {key: classes[key] for key in order}
+    sizes = {key: sizes[key] for key in order}
+    compositions = [compositions[key] for key in order]
     first, second = out / 'figures', out / 'size-report'
     run_step(first, args.resume, lambda: render_all(
         list(classes.values()), first, compositions=compositions, font=font, iana_registry=registry),

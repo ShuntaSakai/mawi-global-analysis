@@ -154,17 +154,18 @@ be reported with its actual environment, inputs, manifest, and review result.
 - Existing result artifacts and executed notebooks are evidence to inspect,
   not by themselves proof of real-data validation or scientific findings.
 
-## Flow and packet top 30 observed /24s
+## Flow, packet and byte top 30 observed /24s
 
 `mawi_global_analysis.ranked_prefix_selection` reads a saved no-timeout
 `flows-v4` cache and ranks all observed IPv4 TCP/UDP endpoint /24s by their
-exact source-or-destination flow and packet totals. The distinct rankings use
+exact source-or-destination flow, packet and original-frame byte totals. The distinct rankings use
 numeric address order for ties. Batch generation shares one SQLite population
 and one membership pass per reconstruction. The selector records both native
 and normalized membership and publishes each success manifest last.
 
-The four current methods are volume, two-stage flow count, top /24 by flow
-count and top /24 by packet count. See [the ranked selection guide](../guide/ranked-prefix-selection.md)
+The five current methods are volume, two-stage flow count, top /24 by flow
+count, packet count and byte count. The byte extension has synthetic evidence only.
+Use `--with-byte` to validate and reuse the four saved Web12 bundles. See [the ranked selection guide](../guide/ranked-prefix-selection.md)
 for reuse of saved Service Port v3 and Phase 1/2 bundles and MAWI/CAIDA execution.
 The new rankings have fixture evidence. Runtime and disk usage on the full
 production captures remain unmeasured.
@@ -217,7 +218,7 @@ undetermined 3.6%, equal 0.5%, preferred 0.1%. No scientific conclusion is recor
 `mawi_global_analysis.traffic_class` classifies a port-composition-v2 bundle with
 the hand-curated table `configs/traffic-classes.yaml` (`classify`) and renders
 per-method heatmaps and 100% stacked bars plus one scatter dashboard for up to
-four selection methods (`render`). The scatter's two axes are chosen in the page
+five selection methods (`render`). The scatter's two axes are chosen in the page
 from D, top class share, x*, flows, packets and bytes (opens on D versus top class
 share; count axes logarithmic). `classify` stops unless flows, packets and bytes of
 Overall and every prefix equal the KS bundle (2026-12-10). Synthetic
@@ -233,3 +234,15 @@ configuration, output manifest and reviewed results.
 The three known Notebook 06 test mismatches went away with the notebook on
 2026-12-08. The [flow-length guide](../guide/prefix-flow-length-histograms.md)
 documents the remaining `flow_length` analysis API.
+
+## Web12 flow anatomy supplement
+
+`mawi_global_analysis.web_flow_anatomy` reads the saved four-method Web12
+Phase 2 selections and baseline canonical CSV. It checks identities and all
+12 class totals, then exports exact all/ge2 statistics and web packet-duration
+histograms separately. Selection, KS, adjustment and cache identities are unchanged.
+Synthetic tests only. With `--pcap`, the inclusive bounds are the first and
+last packet timestamps in file order from the SHA-256-verified baseline input
+(post-MPLS decapsulation for CAIDA). The explicit JSON workflow retains its
+half-open 900-second window. Neither mode estimates bounds from flow rows.
+See [definitions and Linux commands](../guide/web-flow-anatomy.md).

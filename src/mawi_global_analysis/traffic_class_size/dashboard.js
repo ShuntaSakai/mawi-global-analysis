@@ -278,7 +278,7 @@ function renderAdjusted() {
 
 function entryLabel({method, row}) {
   const {original, adjusted, composition} = row.distances;
-  return `${method.name} · ${row.prefix} · ${integer(row.flows)} flows\n` +
+  return `${method.label} · ${row.prefix} · ${integer(row.flows)} flows\n` +
     `D original ${number(original.value)} · D adjusted ${number(adjusted.value)} · ` +
     `D composition ${number(composition.value)} · Delta D ${signed(row.delta, row.exactDelta)}`;
 }
@@ -333,7 +333,7 @@ function drawScatter() {
     const radius = 4.5 + (colors.length - 1) * 2;
     point.append(svgElement('circle', {cx, cy, r: radius + 4, fill: 'transparent', class: 'target'}));
     colors.forEach((color, i) => point.append(svgElement('circle', {cx, cy, r: radius - i * 2, fill: color})));
-    if (selected) point.append(svgElement('circle', {cx, cy, r: radius + 2.5, fill: 'none', stroke: '#092b47', 'stroke-width': 1.8}));
+    if (selected) point.append(svgElement('circle', {cx, cy, r: radius + 2.5, fill: 'none', stroke: 'var(--ink)', 'stroke-width': 1.8}));
     const show = () => {
       tooltip.textContent = title;
       tooltip.hidden = false;
@@ -373,7 +373,7 @@ function refreshPrefixOptions() {
   if (!matches.includes(activePrefix)) options.unshift(option(activePrefix.prefix, `${activePrefix.prefix} · selected`));
   prefixSelect.replaceChildren(...options);
   prefixSelect.value = activePrefix.prefix;
-  get('selection-note').textContent = `${activeMethod.name} · ${matches.length} of ${activeMethod.prefixes.length} Prefixes` +
+  get('selection-note').textContent = `${activeMethod.label} · ${matches.length} of ${activeMethod.prefixes.length} Prefixes` +
     ` · ${integer(activePrefix.flows)} selected flows`;
 }
 
@@ -399,7 +399,7 @@ function highlightTable() {
 function renderTable() {
   const query = get('ks-search').value.trim().toLowerCase(), method = get('ks-method-filter').value;
   const filtered = entries.filter(e => (!method || e.method.name === method) &&
-    `${e.method.name} ${e.row.prefix}`.toLowerCase().includes(query));
+    `${e.method.name} ${e.method.label} ${e.row.prefix}`.toLowerCase().includes(query));
   if (sortKey) filtered.sort(compareRows);
   tableBody.replaceChildren();
   tableEntries.clear();
@@ -407,7 +407,7 @@ function renderTable() {
     const {method, row} = entry;
     const prefix = element('td');
     prefix.append(element('button', row.prefix, {type: 'button', class: 'row-link', 'aria-label': `Select ${method.name} ${row.prefix}`}));
-    const tr = rowCells(tableBody, [method.name, prefix, `/${row.length}`, integer(row.flows),
+    const tr = rowCells(tableBody, [method.label, prefix, `/${row.length}`, integer(row.flows),
       number(row.distances.original?.value), number(row.distances.adjusted?.value), number(row.distances.composition?.value),
       signed(row.delta, row.exactDelta)]);
     tr.addEventListener('click', () => selectPrefix(method, row));
@@ -459,8 +459,8 @@ for (const c of data.classes) {
 classSelect.value = data.initial.trafficClass;
 get('ks-method-filter').append(option('', 'All methods'));
 for (const method of methods.values()) {
-  methodSelect.append(option(method.name));
-  get('ks-method-filter').append(option(method.name));
+  methodSelect.append(option(method.name, method.label));
+  get('ks-method-filter').append(option(method.name, method.label));
   const checkbox = element('input', undefined, {type: 'checkbox', value: method.name, checked: ''});
   checkbox.addEventListener('change', () => {
     if (checkbox.checked) visibleMethods.add(method.name);
@@ -469,7 +469,7 @@ for (const method of methods.values()) {
     drawScatter();
   });
   const label = element('label');
-  label.append(checkbox, element('i', '', {class: 'swatch', style: `background:${method.color}`}), method.name);
+  label.append(checkbox, element('i', '', {class: 'swatch', style: `background:${method.color}`}), method.label);
   get('scatter-filters').append(label);
 }
 methodSelect.addEventListener('change', () => {

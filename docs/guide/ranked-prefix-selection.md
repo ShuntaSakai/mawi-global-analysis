@@ -1,8 +1,8 @@
-# フロー数・パケット数上位 /24 の選定
+# フロー数・パケット数・バイト数上位 /24 の選定
 
 比較するのは通信量基準（`volume`）、Canonical Two-stage Aguri のフロー数基準
-（`flow_count`）、フロー数上位 /24（`top24_flow`）、パケット数上位 /24（`top24_packet`）。
-上位 /24 の2方式はMAWI・CAIDAで同じ実装と条件を使う。
+（`flow_count`）、フロー数上位 /24（`top24_flow`）、パケット数上位 /24（`top24_packet`）、バイト数上位 /24（`top24_byte`）。
+上位 /24 の3方式はMAWI・CAIDAで同じ実装と条件を使う。
 
 ## 母集団・集計・順位
 
@@ -11,16 +11,19 @@
 各フローの件数、`packet_count`、`byte_count` を `src_ip OR dst_ip` で集計する。
 両端点が同じ /24 ならその /24 に1件、異なる /24 ならそれぞれに1件を計上する。
 
-フロー数の降順とパケット数の降順をそれぞれ求め、同値の場合はIPv4ネットワークアドレスの
+フロー数・総パケット数・総バイト数の降順をそれぞれ求め、同値の場合はIPv4ネットワークアドレスの
 数値昇順で決める。各上位30件を選定し、30件未満であれば停止する。順位は整数演算で
 決まり、入力の行順やチャンクサイズによらない。membership CSVの行順は入力に従う。
 
-`--mode both` は2方式で同じSQLite母集団を使い、次のCSV走査で両方のmembershipを生成する。
+バイト数は双方向合計の `byte_count = frame_byte_count`（元Ethernetフレーム長、PCAP orig_len）を使う。
+`--mode both` は flow・packet、`--mode all` はさらに byte を選定する。同じSQLite母集団を使い、
+次のCSV走査で各方式のmembershipを生成する。一括時の出力名は `--flow-run`、`--packet-run`、
+all のみ `--byte-run` で変更できる。既存2方式を残して追加する場合は byte 単独で実行する。
 SQLiteにはフローIDと双方向5タプルの一意性検証用の索引も置く。チャンク内で /24 ごとの
 寄与をまとめ、符号付き64ビットを超える総和も十進整数文字列とPython整数で保持する。
 SQLiteと一時出力は対象データセットの `results/` 配下に置く。公開前に独立に再構築して
 照合するため、初回生成と再構築で各1回ずつ母集団とmembershipを走査する。入力の行数確認・
-ハッシュ照合にも読み取り時間を要する。ディスク容量には一意性索引と、両方式の検証中の
+ハッシュ照合にも読み取り時間を要する。ディスク容量には一意性索引と、各方式の検証中の
 membership複製を含める。SQLite母集団の永続キャッシュは作らない。
 
 ## 成果物と検証
@@ -29,7 +32,7 @@ membership複製を含める。SQLite母集団の永続キャッシュは作ら�
 | --- | --- |
 | `prefixes.csv` | 選定順位順のnative /24 30件と、観測フロー数・パケット数・元Ethernetフレームのバイト数 |
 | `flow_prefix_membership.csv` | native、normalized_24 の両スコープの所属辺。フローIDと `src_match`、`dst_match` を保持 |
-| `selection_population.csv` | 母集団全体をネットワークアドレス数値昇順で出力。3集計値とrun自身の選定フラグ・順位、両方式の上位30件の順位を記録。各方式で圏外ならその順位欄は空欄 |
+| `selection_population.csv` | 母集団全体をネットワークアドレス数値昇順で出力。3集計値とrun自身の選定フラグ・順位、flow・packetの上位30件の順位を記録。byte runのみ末尾に `byte_selection_rank` を追加。各方式で圏外ならその順位欄は空欄 |
 | `selection_config.yaml` | 選定基準・件数・対象範囲、所属条件・順位付け・タイブレーク |
 | `run_manifest.json` | `ranked-prefix-selection-run-v1`、アルゴリズム `ipv4-24-exact-count-rank-v1`。設定、入力来歴、母集団・選定・各成果物・実装のSHA-256、行数、Git commit |
 
@@ -45,14 +48,28 @@ MPLSデカプセル化済みPCAPがこのハッシュの対象となる。変換
 デカプセル化manifestにある。選定時にPCAP本体を読む処理はない。
 
 各runは独立して公開し、成果物の照合後に成功manifestを最後に置く。既存runの上書きは行わない。
-2本目の公開時だけ競合やI/Oエラーが発生した場合は、公開済みの1本目を残す。
+後続runの公開時だけ競合やI/Oエラーが発生した場合は、公開済みの1本目を残す。
 `verify` は母集団・順位・両スコープの所属辺を入力から再構築し、選定 /24 の3集計値が
 membership由来の値と一致すること、成果物の内容・行数・ハッシュと実装ハッシュを確認する。
-2本のmanifestを同時に渡せるのは、データセットと検証済み入力来歴が一致する場合。
+最大3本の異なるmodeのmanifestを同時に渡せるのは、データセットと検証済み入力来歴が一致する場合。
 
 ## MAWIとCAIDAの本番実行
 
-**既存の4方式のKSから12クラスで再解析する場合は [Web12](traffic-class.md#web12) を実行する。**
+**現行の5方式は [Web12](traffic-class.md#web12) の `--with-byte` を使う。**
+選定だけ先に実行する場合は下のPC別変数を設定して次を実行する。
+
+```bash
+uv run python -m mawi_global_analysis.ranked_prefix_selection run \
+  --root "$PWD" --dataset "$DATASET" --flows "$FLOWS" --mode byte --run top24-byte-n30 --chunksize 100000 --json
+uv run python -m mawi_global_analysis.ranked_prefix_selection verify \
+  "results/$DATASET/top24-byte-n30/run_manifest.json" --json
+```
+
+旧実装のrunを単独で再構築検証するには生成時の実装が必要。実装ハッシュが違えば停止する。
+保存済みKSとWeb12集計の照合は別の検証であり、旧runの再構築成功を意味しない。
+
+### 旧4方式の実行履歴
+
 以下は13クラスで上位 /24 を初めて追加したときの手順。旧表を指定し、同じ表の既存2方式と組み合わせる。
 
 両PCともリポジトリルートで、該当する変数ブロックを設定してから共通コマンドを Bash で実行する。

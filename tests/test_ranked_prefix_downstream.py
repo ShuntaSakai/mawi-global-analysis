@@ -26,7 +26,7 @@ def _bundles(root, dataset, *, legacy_methods):
     for i, row in enumerate(rows):
         row['dst_port'] = (443, 80, 53)[i % 3]
     flows = build_ranked_baseline(root, dataset, rows)
-    paths = run_ranked_selections(root, dataset, DEFAULT_RUNS, flows, chunksize=7)
+    paths = run_ranked_selections(root, dataset, {k: DEFAULT_RUNS[k] for k in ('flow', 'packet')}, flows, chunksize=7)
     selections = {f'top24_{mode}': path.parent.name for mode, path in paths.items()}
     if legacy_methods:
         name = 'two-stage-fixture'
@@ -70,8 +70,8 @@ def test_two_ranked_modes_and_existing_methods_render_and_compare(tmp_path, font
         for kind in ('heatmap', 'stacked'):
             assert f'data-figure="{kind}_{method}"' in html
             assert (phase1/f'{kind}_{method}.pdf').is_file()
-    with pytest.raises(ValueError, match='one to four'):
-        render_all([bundles['volume'][0]] * 5, tmp_path/'five')
+    with pytest.raises(ValueError, match='one to five'):
+        render_all([bundles['volume'][0]] * 6, tmp_path/'six')
 
     shared = '10.0.1.0/24'
     phase2 = render_report([b[2] for b in bundles.values()], tmp_path/'phase2',
@@ -158,14 +158,51 @@ def test_web12_rerun(tmp_path, monkeypatch, font):
     manifest = tmp_path / 'results' / dataset / 'top24-service-port-v3/size-report/summary.json'
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps(dict(canonical_flows_sha256=digest, inputs=dict(volume=previous))))
-    out = tmp_path / 'new'
-    args = Namespace(check_only=True, resume=False)
+    out = tmp_path / 'results' / dataset / 'top24-service-port-v3-web12'
+    args = Namespace(check_only=True, resume=False, with_byte=False)
     runner.execute(tmp_path, dataset, flows, paths, out, args)
     assert not out.exists()
     args.check_only = False
     runner.execute(tmp_path, dataset, flows, paths, out, args)
     args.resume = True
     runner.execute(tmp_path, dataset, flows, paths, out, args)
+    from test_traffic_class_size import dashboard_data
+
+    extended = out.with_name(out.name + '-byte')
+    args = Namespace(check_only=True, resume=False, with_byte=True, rebuild=[])
+    before = {p: sha256_file(p) for p in out.rglob('*') if p.is_file()}
+    runner.execute(tmp_path, dataset, flows, paths, extended, args)
+    assert not extended.exists() and not (out.parent / 'top24-byte-n30').exists()
+    args.check_only = False
+    runner.execute(tmp_path, dataset, flows, paths, extended, args)
+    args.resume = True
+    runner.execute(tmp_path, dataset, flows, paths, extended, args)
+    assert before == {p: sha256_file(p) for p in out.rglob('*') if p.is_file()}
+    assert not (extended / 'volume').exists()
+    html = (extended / 'figures/dashboard.html').read_text()
+    scatter = json.loads(html.split('const DATA = ', 1)[1].split(';\n', 1)[0])
+    details = json.loads(html.split('id="port-detail-data" type="application/json">')[1].split('</script>')[0])
+    assert scatter['methods'] == details['methods'] == [*METHODS, 'top24_byte']
+    assert scatter['methodLabels'][-1] == 'バイト数上位 /24'
+    assert len(scatter['points']) == 92 and len(details['targets']) == 93
+    data = dashboard_data(extended / 'size-report')
+    assert [m['name'] for m in data['methods']] == [*METHODS, 'top24_byte']
+    assert len(data['methods'][-1]['prefixes']) == 30
+    assert data['methods'][:-1] == dashboard_data(out / 'size-report')['methods']
+    for name in ('selection_method_stats.csv', 'selection_method_changes.csv'):
+        assert (extended / 'size-report' / name).read_bytes().startswith((out / 'size-report' / name).read_bytes())
+    byte_ks = out.parent / 'flow-size-ks-top24-byte-n30'
+    with pytest.raises(ValueError, match='ranked selection run mode'):
+        pc.analyze(tmp_path, dataset, None, selection_method='top24_packet', ks_bundle=byte_ks)
     (out / 'volume/sizes/class_frequencies.csv').write_text('broken')
+    with pytest.raises(ValueError, match='--rebuild volume'):
+        runner.execute(tmp_path, dataset, flows, paths, extended, args)
+    args.rebuild = ['volume']
+    rebuilt = tmp_path / 'rebuild-one'
+    runner.execute(tmp_path, dataset, flows, paths, rebuilt, args)
+    assert (rebuilt / 'volume/sizes/summary.json').is_file()
+    assert not (rebuilt / 'top24_packet').exists()
+    assert (out / 'volume/sizes/class_frequencies.csv').read_text() == 'broken'
+    args.with_byte = False
     with pytest.raises(ValueError, match='sha256'):
         runner.execute(tmp_path, dataset, flows, paths, out, args)

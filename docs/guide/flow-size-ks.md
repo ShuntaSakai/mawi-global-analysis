@@ -56,7 +56,7 @@ uv run python -m mawi_global_analysis.flow_size_ks render \
 
 ```bash
 # DATASET は選定時と同じローカルIDを使う
-RUN=top24-flow-n30  # パケット数順は top24-packet-n30
+RUN=top24-flow-n30  # パケット数順は top24-packet-n30、バイト数順は top24-byte-n30
 KS_OUTPUT="results/$DATASET/flow-size-ks-$RUN"
 uv run python -m mawi_global_analysis.flow_size_ks aggregate \
   --root "$PWD" --dataset "$DATASET" --run baseline --selection-run "$RUN" \
@@ -113,5 +113,5 @@ x* = 1 で Prefix 側の F(1) = 1 となるため、Overallの度数だけで決
 
 ## 証拠の範囲
 
-合成データで上位 /24 両方式の30件集計、CDFパネルとPDF・PNG・HTMLの生成を検証した。
+合成データで上位 /24 の3方式の30件集計、CDFパネルとPDF・PNG・HTMLの生成を検証した。
 今回の条件でのMAWI・CAIDA実データの集計と結果の確認は別途行う。

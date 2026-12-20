@@ -508,9 +508,9 @@ def build_ranked_baseline(root, dataset, rows=None):
     return flows
 
 
-@pytest.mark.parametrize('mode', ['flow', 'packet'])
+@pytest.mark.parametrize('mode', ['flow', 'packet', 'byte'])
 def test_ranked30_export_and_render_through_cli(tmp_path, font, mode):
-    """Connect both actual ranked selections to the existing KS commands."""
+    """Connect all actual ranked selections to the existing KS commands."""
     from mawi_global_analysis.flow_size_ks.cli import main as ks_cli
     from mawi_global_analysis.flow_size_ks.figure import build_figure, load_bundle
     from mawi_global_analysis.ranked_prefix_selection.run import run_ranked_selection

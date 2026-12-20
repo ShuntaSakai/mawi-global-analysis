@@ -1,4 +1,4 @@
-"""Classify saved composition bundles, audit Overall, or render up to four methods."""
+"""Classify saved composition bundles, audit Overall, or render up to five methods."""
 from __future__ import annotations
 
 import argparse
@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument('--output', type=Path, required=True, help='new directory (never overwritten)')
     render = commands.add_parser('render', help='figures and scatter dashboard with optional port details')
     render.add_argument('--input', type=Path, action='append', required=True,
-                        help='traffic-class bundle; repeat for up to four selection methods')
+                        help='traffic-class bundle; repeat for up to five selection methods')
     render.add_argument('--composition', type=Path, action='append',
                         help='matching port-composition bundle; repeat once per input to enable port details')
     render.add_argument('--iana-registry', type=Path, help='local IANA CSV snapshot for port details')

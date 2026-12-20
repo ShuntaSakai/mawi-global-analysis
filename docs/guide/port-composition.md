@@ -90,9 +90,10 @@ uv run python -m mawi_global_analysis.port_composition aggregate \
   --output "results/$DATASET/port-composition-top24-flow-n30"
 ```
 
-- `--selection-method` は各行に書く分類名（`volume`、`flow_count`、`top24_flow`、`top24_packet`）。
+- `--selection-method` は各行に書く分類名（`volume`、`flow_count`、`top24_flow`、`top24_packet`、`top24_byte`）。
   上位 /24 の2識別子には、対応する基準で生成された選定runが必要。
   パケット数上位には `top24-packet-n30` のKSと `top24_packet` を指定する。
+  バイト数上位には `flow-size-ks-top24-byte-n30` と `top24_byte` を指定する。選定modeが `byte` と一致しなければ停止する。
 - `--ks-bundle` なしでも `--run`（必要なら `--selection-run`）で実行できるが、KSとの照合は
   同じ読込の中の照合だけになる。
 - `--flow-detail` を付けると、Prefixに属するフローごとの `flow_detail.csv.gz` も出す（大きい）。
