@@ -234,3 +234,13 @@ configuration, output manifest and reviewed results.
 The three known Notebook 06 test mismatches went away with the notebook on
 2026-12-08. The [flow-length guide](../guide/prefix-flow-length-histograms.md)
 documents the remaining `flow_length` analysis API.
+
+## Web12 flow anatomy supplement
+
+`mawi_global_analysis.web_flow_anatomy` reads the saved four-method Web12
+Phase 2 selections and baseline canonical CSV. It checks identities and all
+12 class totals, then exports exact all/ge2 statistics and web packet-duration
+histograms separately. Selection, KS, adjustment and cache identities are unchanged.
+Synthetic tests only. Production requires a capture-bound 15-minute window
+record, which the standard flow manifest alone does not supply.
+See [definitions and Linux commands](../guide/web-flow-anatomy.md).
