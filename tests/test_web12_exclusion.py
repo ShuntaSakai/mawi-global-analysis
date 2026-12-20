@@ -112,6 +112,37 @@ def test_pcap_and_historical_checks(case):
     assert rows(out/'edge_cases.csv')[0]['excluded_start_10s'] == '4'
 
 
+def test_anatomy_window(case, monkeypatch):
+    root, base = case
+    path = web.run(root, DATASET, pcap='auto') / 'summary.json'
+    saved = json.loads(path.read_text())
+    window = saved['capture_window']
+    (root / 'input.pcap').rename(root / 'offline.pcap')
+    monkeypatch.chdir(root)
+    args = [DATASET, '--anatomy-window']
+    for option in (['--pcap'], ['--capture-window', 'window.json']):
+        with pytest.raises(SystemExit) as error:
+            exclusion.main([*args, *option])
+        assert error.value.code == 2
+
+    def replace_window(**changes):
+        path.write_text(json.dumps({**saved, 'capture_window': {**window, **changes}}))
+
+    replace_window(capture_sha256='0' * 64)
+    with pytest.raises(ValueError, match='capture_sha256'):
+        exclusion.main(args)
+    # A flow ends at 899s, exactly the recorded end of the observation.
+    replace_window(end_inclusive=False)
+    with pytest.raises(ValueError, match='timestamps'):
+        exclusion.main(args)
+    assert not (base / exclusion.OUTPUT).exists()
+    replace_window(end_inclusive=True)
+    exclusion.main(args)
+    result = json.loads((base / exclusion.OUTPUT / 'summary.json').read_text())
+    assert result['capture_window'] == window
+    assert result['anatomy_summary']['sha256'] == sha256_file(path)
+
+
 @pytest.mark.parametrize('failure', ['git', 'frequencies'])
 def test_check_before_pcap(case, monkeypatch, failure):
     root, base = case

@@ -256,12 +256,29 @@ def comparisons(bundles, filtered, before, after, removed, edges):
         ('all', *edges.sum(axis=0)), *((name, *row) for name, row in zip(before[OVERALL], edges, strict=True))]
 
 
-def run(root, dataset, *, window_path=None, pcap=None, chunksize=250_000):
+def read_anatomy_window(base, capture):
+    path = base / web.VERSION / 'summary.json'
+    raw = path.read_bytes()
+    summary = json.loads(raw)
+    if (summary.get('schema_version') != web.VERSION or summary.get('dataset_id') != base.name
+            or summary.get('run_name') != web.RUN):
+        raise ValueError(f'web-flow-anatomy summary identity mismatch: {path}')
+    window = summary.get('capture_window')
+    if not isinstance(window, dict) or not capture or window.get('capture_sha256') != capture:
+        raise ValueError('web-flow-anatomy capture_sha256 differs from baseline input')
+    start, end = window.get('start'), window.get('end')
+    if (not isinstance(window.get('end_inclusive'), bool)
+            or not all(type(t) in (int, float) and np.isfinite(t) for t in (start, end)) or start >= end):
+        raise ValueError('invalid web-flow-anatomy capture window')
+    return window, dict(path=str(path), sha256=sha256(raw).hexdigest())
+
+
+def run(root, dataset, *, window_path=None, pcap=None, anatomy_window=False, chunksize=250_000):
     base = root / 'results' / dataset
     pin = web.PINS[dataset]
 
     def build(work):
-        if window_path is not None and pcap is not None:
+        if sum((window_path is not None, pcap is not None, anatomy_window)) > 1:
             raise ValueError('choose one capture window source')
         if chunksize < 1:
             raise ValueError('chunksize must be positive')
@@ -276,6 +293,10 @@ def run(root, dataset, *, window_path=None, pcap=None, chunksize=250_000):
             raise ValueError('Web12 baseline manifest mismatch')
         baseline = json.loads(manifest)['input']
         capture, flows = baseline['sha256'], paths['flows']
+        if anatomy_window:
+            window, anatomy_summary = read_anatomy_window(base, capture)
+        elif pcap is None:
+            window = web.capture_window(window_path or flows.with_name('capture_window.json'), capture)
         rule, _, digest, _ = classes.load_rule(web.CONFIGS / 'traffic-classes.yaml')
         if digest != web.CLASS_HASH or sha256_file(web.CONFIGS / 'port-composition-v3.yaml') != web.SERVICE_HASH:
             raise ValueError('Web12 rule hash mismatch')
@@ -284,9 +305,7 @@ def run(root, dataset, *, window_path=None, pcap=None, chunksize=250_000):
         state = _file_state({'flows': flows})
         if sha256_file(flows) != pin['canonical']:
             raise ValueError('canonical flows SHA-256 differs from Web12')
-        if pcap is None:
-            window = web.capture_window(window_path or flows.with_name('capture_window.json'), capture)
-        else:
+        if pcap is not None:
             path = Path(baseline['path'] if pcap == 'auto' else pcap).expanduser()
             window = web.pcap_window(root / path, capture)
         before, after, removed, edges = recount(flows, chunksize, rule, sets, window)
@@ -308,6 +327,8 @@ def run(root, dataset, *, window_path=None, pcap=None, chunksize=250_000):
                       validation=dict(unfiltered_phase2_match=True, flow_balance=True,
                                       matched=['class_frequencies.csv', 'class_size_stats.csv',
                                                'composition_adjusted_ks.csv']))
+        if anatomy_window:
+            common['anatomy_summary'] = anatomy_summary
         filtered = {m: write_method(work, b, after, common, sources[m]) for m, b in bundles.items()}
         files = {name: write_csv(work / name, columns, rows) for name, columns, rows in
                  comparisons(bundles, filtered, before, after, removed, edges)}
@@ -325,13 +346,20 @@ def run(root, dataset, *, window_path=None, pcap=None, chunksize=250_000):
     return classes._publish(base / OUTPUT, '.web12-exclusion-', build)
 
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dataset', choices=web.PINS)
     source = parser.add_mutually_exclusive_group()
     source.add_argument('--pcap', nargs='?', const='auto', metavar='PATH',
                         help='first and last timestamps from the baseline PCAP (path defaults to run input)')
     source.add_argument('--capture-window', type=Path, help='canonical capture window JSON')
+    source.add_argument('--anatomy-window', action='store_true',
+                        help='reuse capture_window from the saved web-flow-anatomy-v1 summary')
     parser.add_argument('--chunksize', type=int, default=250_000)
-    args = parser.parse_args()
-    print(run(Path.cwd(), args.dataset, window_path=args.capture_window, pcap=args.pcap, chunksize=args.chunksize))
+    args = parser.parse_args(argv)
+    print(run(Path.cwd(), args.dataset, window_path=args.capture_window, pcap=args.pcap,
+              anatomy_window=args.anatomy_window, chunksize=args.chunksize))
+
+
+if __name__ == '__main__':
+    main()

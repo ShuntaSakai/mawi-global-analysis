@@ -418,6 +418,11 @@ uv run python -m mawi_global_analysis.web12_exclusion caida-20240718-1900-15m --
   canonical の `flows.csv` の隣に対応する `capture_window.json` があれば
   `--pcap` を省いて使える。別の場所なら `--capture-window PATH` を指定する。
   JSON は入力ハッシュと900秒の区間を照合し、開始を含み終了を含まない。
+- web-flow-anatomy を実行済みなら、上記の `--pcap` を `--anatomy-window` に替えると
+  `results/<dataset ID>/web-flow-anatomy-v1/summary.json` の `capture_window` を再利用できる。
+  `capture_sha256` が基準 run の `input.sha256` と一致することを確認し、開始・終了時刻と
+  `end_inclusive` をそのまま使う。PCAP の再走査は行わず、参照した summary のパスと
+  SHA-256 を出力の `anatomy_summary` に記録する。`--pcap`、`--capture-window` との併用はできない。
 - `results/<dataset ID>/` の `agurim-ipv4-tcp-udp-v4` と Web12 の保存済み
   `<方式>/sizes/` を使う。方式ごとに `top24-service-port-v3-web12-byte/` にある再集計版を
   優先し、なければ `top24-service-port-v3-web12/` を読む。volume、flow_count、
