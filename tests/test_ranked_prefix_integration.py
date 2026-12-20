@@ -245,16 +245,16 @@ def test_batch_shares_one_population_and_membership_pass_per_generation(canonica
     paths = run.run_ranked_selections(root, 'fixture', run.DEFAULT_RUNS, flows, chunksize=3)
     passes = ['build_population', '_write_membership']
     assert calls == passes * 2  # generation and independent staged verification
-    assert set(run.verify_runs(list(paths.values()), chunksize=9)) == {'flow', 'packet'}
+    assert set(run.verify_runs(list(paths.values()), chunksize=9)) == {'flow', 'packet', 'byte'}
     assert calls == passes * 3
-    first, second = (json.loads(p.read_text()) for p in paths.values())
-    assert first['population'] == second['population']
+    first, second, third = (json.loads(p.read_text()) for p in paths.values())
+    assert first['population'] == second['population'] == third['population']
     assert first['selection']['prefixes'] != second['selection']['prefixes']
     columns = ('prefix', 'observed_flow_count', 'observed_packet_count', 'observed_byte_count',
                'flow_selection_rank', 'packet_selection_rank')
     ledgers = [[tuple(row[col] for col in columns) for row in read_csv(p.parent/'selection_population.csv')]
                for p in paths.values()]
-    assert ledgers[0] == ledgers[1]
+    assert ledgers[0] == ledgers[1] == ledgers[2]
     assert sum(bool(row[-2]) for row in ledgers[0]) == sum(bool(row[-1]) for row in ledgers[0]) == 30
 
 
@@ -297,6 +297,7 @@ def test_ranks_and_totals_beyond_sqlite_integer_range(tmp_path):
     assert [row['prefix'] for row in top] == ['10.0.1.0/24', '10.0.0.0/24']
     assert [int(row['observed_packet_count']) for row in top] == [2**64 + 2, 2**64]
     assert [int(row['observed_byte_count']) for row in top] == [(2**64 + 2) * 100, (2**64) * 100]
+    assert read_csv(paths['byte'].parent/'prefixes.csv')[:2] == top
     assert run.verify_runs(list(paths.values()), chunksize=100)['packet']['status'] == 'valid'
 
 

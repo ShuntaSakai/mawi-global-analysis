@@ -6,10 +6,10 @@ import sqlite3
 from collections.abc import Iterable
 
 SCHEMA = 'ranked-prefix-selection-run-v1'
-SELECTION_METHODS = {'flow': 'top24_flow', 'packet': 'top24_packet'}
+SELECTION_METHODS = {'flow': 'top24_flow', 'packet': 'top24_packet', 'byte': 'top24_byte'}
 ALGORITHM = 'ipv4-24-exact-count-rank-v1'
 SELECTION_COUNT = 30
-MODE_COLUMN = {'flow': 'flows', 'packet': 'packets'}
+MODE_COLUMN = {'flow': 'flows', 'packet': 'packets', 'byte': 'bytes'}
 
 
 def select_prefixes(db: sqlite3.Connection, population_count: int,

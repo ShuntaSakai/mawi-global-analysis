@@ -4,7 +4,7 @@ The dashboard draws its scatter in the browser from the exact values embedded
 as JSON. Both axes are chosen from :data:`AXES` (KS distance D, x*, flows,
 packets, bytes and the flow share of the prefix's most frequent class); it opens
 on y = D, x = top-class share. Count axes are logarithmic. Color = selection
-method (up to four validated inputs), shape = the many-ports-SYN
+method (up to five validated inputs), shape = the many-ports-SYN
 marker. Filters, a hover tooltip and a table of the visible points are included;
 the paper figures are embedded as PNGs.
 """
@@ -27,9 +27,10 @@ from .analysis import load_bundle
 from .figure import CATEGORICAL, class_colors, heatmap, row_label, save, stacked
 from .port_details import browser_integer, build_port_details, script_json
 
-METHOD_COLORS = {'light': (*CATEGORICAL[:3], '#6a4ce2'), 'dark': ('#338ced', '#e76624', '#00a888', '#b29cff')}
+METHOD_COLORS = {'light': (*CATEGORICAL[:3], '#6a4ce2', '#bb195e'), 'dark': ('#338ced', '#e76624', '#00a888', '#b29cff', '#ff80b5')}
 METHOD_LABELS = {'volume': '通信量基準', 'flow_count': 'フロー数基準',
-                 'top24_flow': 'フロー数上位 /24', 'top24_packet': 'パケット数上位 /24'}
+                 'top24_flow': 'フロー数上位 /24', 'top24_packet': 'パケット数上位 /24',
+                 'top24_byte': 'バイト数上位 /24'}
 _OVERALL_KEYS = ('flows', 'packets', 'bytes', 'dominant_class', 'top_class', 'top_class_flow_share')
 # Scatter axes: key in each embedded point, label, scale. Linear axes span [0, 1];
 # log axes span the decades of all points (every value is a positive integer).
@@ -65,7 +66,7 @@ _PORT_DETAIL_SECTION = """<section id="port-details" aria-labelledby="port-detai
 
 def _check_inputs(bundles: list[dict]) -> None:
     if not 1 <= len(bundles) <= len(METHOD_COLORS['light']):
-        raise ValueError('render takes one to four traffic-class bundles (one color per selection method)')
+        raise ValueError('render takes one to five traffic-class bundles (one color per selection method)')
     first = bundles[0]['summary']
     methods = [b['summary']['selection_method'] for b in bundles]
     if len(set(methods)) != len(methods):
@@ -343,15 +344,27 @@ function draw() {{
   const missing = filtered.length - shown.length;
   document.getElementById('skipped').textContent = missing
     ? `選んだ軸の値がない ${{missing}} 点は描いていません（x* は D=0 のとき定義されません）。` : '';
+  // Identical native Prefixes can be selected by several methods.
+  const groups = new Map();
   for (const p of shown) {{
-    const x = sx(scX.to(p[ax.key])), y = sy(scY.to(p[ay.key])), color = `var(--m${{p.method}})`;
-    const mark = p.flag
-      ? el('path', {{d: `M${{x}} ${{y - 6}} L${{x + 6}} ${{y}} L${{x}} ${{y + 6}} L${{x - 6}} ${{y}} Z`, fill: 'var(--surface-1)', stroke: color, 'stroke-width': 2}}, plot)
-      : el('circle', {{cx: x, cy: y, r: 5, fill: color, stroke: 'var(--surface-1)', 'stroke-width': 2}}, plot);
-    const hit = el('circle', {{cx: x, cy: y, r: 10, fill: 'transparent'}}, plot);
+    const key = [p.prefix, p[ax.key], p[ay.key]].join('|');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(p);
+  }}
+  for (const group of groups.values()) {{
+    const p = group[0], x = sx(scX.to(p[ax.key])), y = sy(scY.to(p[ay.key]));
+    group.forEach((point, i) => {{
+      const color = `var(--m${{point.method}})`, r = (p.flag ? 6 : 5) + 2 * (group.length - i - 1);
+      if (p.flag)
+        el('path', {{d: `M${{x}} ${{y - r}} L${{x + r}} ${{y}} L${{x}} ${{y + r}} L${{x - r}} ${{y}} Z`,
+          fill: 'var(--surface-1)', stroke: color, 'stroke-width': 2}}, plot);
+      else el('circle', {{cx: x, cy: y, r, fill: color, stroke: 'var(--surface-1)', 'stroke-width': 1}}, plot);
+    }});
+    const labels = group.map(point => DATA.methodLabels[point.method]).join('、');
+    const hit = el('circle', {{cx: x, cy: y, r: Math.max(10, 5 + 2 * group.length), fill: 'transparent'}}, plot);
     hit.addEventListener('mousemove', e => {{
       tip.style.display = 'block'; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px';
-      tip.innerHTML = `<b>${{escapeText(p.prefix)}}</b>（${{escapeText(DATA.methodLabels[p.method])}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
+      tip.innerHTML = `<b>${{escapeText(p.prefix)}}</b>（${{escapeText(labels)}}）<br>D = ${{fmt(p.d, 4)}} / x* = ${{fmtValue(AXES.xStar, p.xStar)}}<br>` +
         `フロー ${{fmtCount(p.n)}} / パケット ${{fmtCount(p.packets)}} / バイト ${{fmtCount(p.bytes)}}<br>` +
         `最多クラス ${{escapeText(p.top)}}: ${{fmt(p.x * 100, 1)}}%（主なクラス ${{escapeText(p.dominant)}}）<br>最多キー ${{escapeText(p.key || '—')}}: ${{p.keyShare === null ? '—' : fmt(p.keyShare * 100, 1) + '%'}}<br>` +
         `server ${{fmt(p.server)}} / client ${{fmt(p.client)}} / 1パケット ${{p.single === null ? '—' : fmt(p.single)}}${{p.flag ? '<br>◇ 多数のポートへのSYN' : ''}}`;

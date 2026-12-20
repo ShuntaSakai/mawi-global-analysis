@@ -265,7 +265,10 @@ def _draw_scatter(bundles, path):
                 artist.set_gid(gid)
                 tooltips[gid] = labels
         ax.set(xlim=(0, 1), ylim=(0, 1), xlabel='D original', ylabel='D adjusted', aspect='equal')
-        ax.legend(loc='upper left')
+        if len(bundles) >= 5:
+            fig.legend(loc='outside lower center', ncols=3)
+        else:
+            ax.legend(loc='upper left')
         ax.grid(alpha=0.2)
         fig.savefig(path)
     finally:
@@ -282,7 +285,12 @@ def _draw_scatter(bundles, path):
     svg.write(path, encoding='utf-8', xml_declaration=True)
 
 
+def _method_label(method):
+    return 'バイト数上位 /24' if method == 'top24_byte' else method
+
+
 def _table(headers, rows):
+    rows = [(_method_label(method), *values) for method, *values in rows]
     cols = ''.join(f'<th scope="col">{escape(str(cell))}</th>' for cell in headers)
     body = ''.join('<tr>' + ''.join(f'<td>{escape(str(cell) if cell is not None else "—")}</td>' for cell in row)
                    + '</tr>' for row in rows)
@@ -315,7 +323,9 @@ def render_report(paths, output, *, method=None, prefix=None, traffic_class=None
             if bundle is chosen:
                 chosen_tables = {OVERALL: overall, selected_prefix: tables[selected_prefix]}
             provenance = bundle.summary['provenance']
-            methods.append({'name': bundle.method, 'color': CATEGORICAL[index % len(CATEGORICAL)],
+            methods.append({'name': bundle.method,
+                            'label': _method_label(bundle.method),
+                            'color': CATEGORICAL[index % len(CATEGORICAL)],
                             'prefixes': prefixes, 'selectionRun': bundle.summary['selection_run'],
                             'selectionHistory': provenance.get('selection_run'),
                             'selectionReuse': provenance.get('selection_reuse')})

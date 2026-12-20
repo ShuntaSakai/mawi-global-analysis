@@ -40,3 +40,34 @@ def test_invalid_options_rejected(canonical, capsys, args, message):
     assert exc.value.code == 2
     assert message in capsys.readouterr().err
     assert not (root / 'results').exists()
+
+
+def test_add_byte_then_compare_all(canonical, capsys):
+    import csv
+    from pathlib import Path
+
+    root, flows = canonical
+
+    def select(mode, *options):
+        main(['run', *input_args(root, flows), '--mode', mode, *options])
+        return json.loads(capsys.readouterr().out)['run_manifests']
+
+    both = select('both')
+    byte = select('byte', '--chunksize', '1')
+    assert list(byte) == ['byte']
+    assert Path(byte['byte']).parent.name == 'top24-byte-n30'
+    combined = select('all', '--flow-run', 'f', '--packet-run', 'p', '--byte-run', 'b')
+    assert set(combined) == {'flow', 'packet', 'byte'}
+    for mode, path in {**both, **byte}.items():
+        assert json.loads(Path(path).read_text())['artifacts']['selection_population']['sha256'] == (
+            json.loads(Path(combined[mode]).read_text())['artifacts']['selection_population']['sha256'])
+    with Path(byte['byte']).with_name('selection_population.csv').open() as stream:
+        rows = list(csv.DictReader(stream))
+    for mode in combined:
+        assert sorted(int(r[mode + '_selection_rank']) for r in rows if r[mode + '_selection_rank']) == list(range(1, 31))
+    assert all(r['selection_rank'] == r['byte_selection_rank'] for r in rows)
+    assert main(['verify', byte['byte']]) == 0
+    with pytest.raises(SystemExit):
+        main(['verify', byte['byte'], combined['byte']])
+    with pytest.raises(SystemExit):
+        select('byte')

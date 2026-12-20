@@ -61,29 +61,31 @@ AI エージェント向けの参照順と研究契約は [docs/agent/](docs/age
 | PCAP BPF | Aguri3 が `-f 'ip and (tcp or udp)'` で捕捉パケットを選別 | [Pipeline と scan を含む実行手順](docs/guide/real-data-execution-runbook.md) |
 | 直接 Prime | IPv4 TCP/UDP の双方向 canonical flow から変換した record | [選定](docs/guide/agurim-prime.md)・[packet／byte／flow 比較](docs/guide/rls-weight-comparison-dashboard.md) |
 | Two-stage | 同じ canonical record を Aguri3 に渡し、残余カウンタを Agurim に引き継ぐ | [選定・packet／byte／flow 比較](docs/guide/aguri-two-stage.md) |
-| フロー数・パケット数上位 /24 | 保存済み canonical IPv4 TCP/UDP の両端点で観測した全 /24 | [MAWI・CAIDA共通の選定・4方式比較手順](docs/guide/ranked-prefix-selection.md) |
+| フロー数・パケット数・バイト数上位 /24 | 保存済み canonical IPv4 TCP/UDP の両端点で観測した全 /24 | [MAWI・CAIDA共通の選定・5方式比較手順](docs/guide/ranked-prefix-selection.md) |
 
 各経路は `prefixes.csv`、`flow_prefix_membership.csv`、`run_manifest.json` を出力します。
 選定済み台帳を使う別リポジトリの全 IPv4 プロトコル集計については
 [研究契約](docs/agent/research-contract.md#artifact-boundaries-and-reproducibility)を参照してください。
 
-### フロー数・パケット数上位 /24
+### フロー数・パケット数・バイト数上位 /24
 
-観測した全 /24 をフロー数またはパケット数の降順で独立に順位付けし、各30件を選定します。
+観測した全 /24 をフロー数、パケット数、元フレームの総バイト数の降順で独立に順位付けし、各30件を選定します。
 同値はネットワークアドレスの数値昇順で決めます。方式間でPrefixや所属フローが重複し得ます。
 
 ```bash
 # DATASET はローカルID、FLOWS は保存済み canonical flows.csv のパス
 uv run python -m mawi_global_analysis.ranked_prefix_selection run \
-  --root "$PWD" --dataset "$DATASET" --flows "$FLOWS" --mode both
+  --root "$PWD" --dataset "$DATASET" --flows "$FLOWS" --mode all
 ```
+
+既存の flow・packet に追加する場合は `--mode byte`、従来の2方式のみなら `--mode both` を使います。
 
 ## フローサイズ分布とKS値
 
 baseline runの各native PrefixとOverall IPv4のフローサイズ分布を比較し、KS値つきの論文用の図
 （4種類の並び順）と切り替え用ダッシュボードを作れます。
-上位 /24 の選定は `aggregate --selection-run top24-flow-n30` または
-`--selection-run top24-packet-n30` で接続できます。
+上位 /24 の選定は `aggregate --selection-run top24-flow-n30`、
+`--selection-run top24-packet-n30`、`--selection-run top24-byte-n30` で接続できます。
 [フローサイズKSガイド](docs/guide/flow-size-ks.md)を参照してください。
 
 ## Prefixごとの通信構成
@@ -91,7 +93,7 @@ baseline runの各native PrefixとOverall IPv4のフローサイズ分布を比�
 KS値と同じフロー・所属で、各PrefixとOverallの（プロトコル, サービスポート）ごとのフロー数・
 パケット数・バイト数と割合を集計できます。[通信構成ガイド](docs/guide/port-composition.md)を参照してください。
 現行の12通信クラスでは、HTTP/3 を考慮して UDP/443 を web に含めます。
-保存済みの4方式のKSから[Web12再解析](docs/guide/traffic-class.md#web12)を実行できます。
+保存済みの4方式に `--with-byte` でバイト数上位を追加する[Web12再解析](docs/guide/traffic-class.md#web12)を実行できます。
 通信クラスに分類した結果から、ヒートマップ・100%積み上げ横棒・散布図ダッシュボードを
 作れます。[通信クラスガイド](docs/guide/traffic-class.md)を参照してください。
 

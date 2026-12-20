@@ -163,7 +163,7 @@ records without relaxing the direct-prime comparator. See
 [the two-stage guide](../guide/aguri-two-stage.md) for unavoidable old-wire and
 scheduling differences, immutable contracts and evidence limits.
 
-## Flow- and packet-ranked observed /24 selection
+## Flow-, packet- and byte-ranked observed /24 selection
 
 Use saved no-timeout `flows-v4` canonical IPv4 TCP/UDP flows. The population
 is all distinct /24 networks seen at either endpoint. For each network, count
@@ -173,17 +173,18 @@ a /24 and once in each when they differ. All observed networks are eligible,
 including single-flow networks. Apply no traffic minimum or scan removal.
 Selections are independent and may overlap with each other and Aguri runs.
 
-Rank by exact flow count or exact packet count, descending, breaking ties by
+Rank by exact flow, packet or original-frame byte total, descending, breaking ties by
 ascending numeric network address. Select exactly 30 per basis and stop below
 30 candidates. The same protocol scope and algorithm apply on MAWI and CAIDA.
-The two rankings can share one disk-backed aggregation and one membership pass,
+The three rankings can share one disk-backed aggregation and one membership pass,
 with reconstruction before publishing each success manifest. Schema
 `ranked-prefix-selection-run-v1` binds the canonical input, totals, ranking,
 and both membership scopes.
 
 Use the same canonical CSV and capture identity for ranked selection and KS
-Overall. Flow count and packet count are separate rankings, with byte totals
-recorded for downstream checks. Native Aguri runs can differ in length, count,
+Overall. The byte ranking sums canonical `byte_count = frame_byte_count` (PCAP orig_len).
+Flow size remains bidirectional packet count and class weights remain flow shares.
+`both` selects flow and packet only. `all` adds byte. Native Aguri runs can differ in length, count,
 and population size. The separate protocol-composition repository uses the
 ledger and the same capture/window for all-IPv4-protocol aggregation. See
 [the ranked selection guide](../guide/ranked-prefix-selection.md).

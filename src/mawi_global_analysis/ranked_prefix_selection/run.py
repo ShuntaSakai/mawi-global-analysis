@@ -22,7 +22,7 @@ from .population import build_population, endpoints24, included, iter_flow_chunk
 from .ranking import ALGORITHM, MODE_COLUMN, SCHEMA, SELECTION_COUNT, select_prefixes, selection_hash
 from .validation import check_name, recheck_inputs, validate_inputs
 
-DEFAULT_RUNS = {'flow': 'top24-flow-n30', 'packet': 'top24-packet-n30'}
+DEFAULT_RUNS = {mode: f'top24-{mode}-n30' for mode in MODE_COLUMN}
 PREFIX_COLUMNS = ('prefix', 'prefix_length', 'normalized_prefix_24', 'selected_for_analysis',
                   'analysis_scope', 'selection_rank', 'observed_flow_count',
                   'observed_packet_count', 'observed_byte_count')
@@ -77,13 +77,16 @@ def _write_csv(path: Path, columns: tuple, rows) -> None:
 
 
 def _write_population(work: dict[str, Path], db: sqlite3.Connection, selected: dict) -> tuple[dict, dict]:
+    # Preserve the original population CSV for flow and packet, including in all mode.
+    columns = {mode: POPULATION_COLUMNS + (('byte_selection_rank',) if mode == 'byte' else ())
+               for mode in work}
     ranks = {mode: {address: rank for rank, address in enumerate(addresses, 1)}
              for mode, addresses in selected.items()}
     selected_totals = {address: () for addresses in selected.values() for address in addresses}
     addresses_hash = hashlib.sha256(b'ranked24-addresses-v1\0')
     totals_hash = hashlib.sha256(b'ranked24-totals-v1\0')
     with ExitStack() as stack:
-        outputs = {mode: _writer(stack, folder/OUTPUTS['selection_population'], POPULATION_COLUMNS)
+        outputs = {mode: _writer(stack, folder/OUTPUTS['selection_population'], columns[mode])
                    for mode, folder in work.items()}
         for address, flows, packets, size in iter_population(db):
             addresses_hash.update(address.to_bytes(4, 'big'))
@@ -94,7 +97,8 @@ def _write_population(work: dict[str, Path], db: sqlite3.Connection, selected: d
             for mode, (_, writer) in outputs.items():
                 rank = ranks[mode].get(address, '')
                 writer.writerow((cidr, flows, packets, size, bool(rank), rank,
-                                 ranks['flow'].get(address, ''), ranks['packet'].get(address, '')))
+                                 ranks['flow'].get(address, ''), ranks['packet'].get(address, ''),
+                                 *((rank,) if mode == 'byte' else ())))
         for stream, _ in outputs.values():
             _flush(stream)
     return selected_totals, dict(population_sha256=addresses_hash.hexdigest(),
@@ -142,7 +146,7 @@ def _produce(work: dict[str, Path], validated: dict, chunksize: int) -> dict:
             count = audit['population_count']
             if audit['input_rows'] != validated['source']['row_count']:
                 raise ValueError('canonical row count mismatch')
-            selected = select_prefixes(db, count, MODE_COLUMN)
+            selected = select_prefixes(db, count, MODE_COLUMN if 'byte' in work else ('flow', 'packet'))
             totals, hashes = _write_population(work, db, selected)
     counts, edges = _write_membership(flows, work, selected, chunksize=chunksize)
     results = {}
@@ -227,7 +231,7 @@ def run_ranked_selections(root: Path, dataset_id: str, run_names: dict[str, str]
     root = Path(root).expanduser().resolve()
     check_name(dataset_id)
     if not run_names or set(run_names) - MODE_COLUMN.keys():
-        raise ValueError('expected flow and/or packet selection mode')
+        raise ValueError('expected flow, packet or byte selection mode')
     for name in run_names.values():
         check_name(name)
     if len(set(run_names.values())) != len(run_names):

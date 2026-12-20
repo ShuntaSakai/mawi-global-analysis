@@ -43,6 +43,37 @@ Phase 2 では[クラス別フローサイズ分布と構成比調整](#phase-2-
 
 ### Web12
 
+#### 現行の5方式
+
+Linuxのリポジトリルートで実行する。CAIDAでは `SITE=caida` を指定する。
+
+```bash
+SITE=mawi
+bash scripts/rerun-web12.sh "$SITE" --with-byte --check-only
+tmux new-session -d -s "web12-$SITE-byte" "bash scripts/rerun-web12.sh $SITE --with-byte"
+tail -f "logs/web12-$SITE-byte.log"
+# 中断後
+bash scripts/rerun-web12.sh "$SITE" --with-byte --resume
+```
+
+下記の4組のKSと `results/$DATASET/top24-service-port-v3-web12/<方式>/{composition,classes,sizes}`
+を読み取り専用で検証する。入力の来歴、選定台帳またはKSの所属検証履歴、規則、集計ファイルと
+依存先のハッシュを照合する。旧HTMLは使わない。既存の4方式と同じロックを使う。
+`--check-only` は未作成のbyte選定・KSを許容する。既存byte選定は再構築検証するため時間と作業領域が必要。
+
+通常実行は不足する `top24-byte-n30` と `flow-size-ks-top24-byte-n30` を生成・検証し、
+`results/$DATASET/top24-service-port-v3-web12-byte/top24_byte/` にv3・Web12・Phase 2を集計する。
+旧13クラスとの比較はbyteでは `skipped`。5番目に「バイト数上位 /24」を追加し、
+同じ新出力ルートに `figures/dashboard.html` と `size-report/index.html` を生成する。
+評価対象はNative、サイズは双方向パケット数、構成比の重みはフロー数のまま。
+
+旧Web12集計が欠損・不一致なら原因を確認する。KSと基準入力が正常であれば、該当方式ごとに
+`--rebuild top24_packet` などを事前確認・実行・再開に同じように追加する。
+その方式の3集計だけを新出力ルートで作り直す。旧KS自体の不一致は先に解決する。
+`REUSED`、`VERIFIED`、最後の `DONE` または `FAILED` をログで確認する。
+
+#### 従来の4方式
+
 各 Linux PC のリポジトリルートから Bash・flock・uv で実行する。CAIDA では `mawi` を `caida` に替える。
 
 ```bash
@@ -81,7 +112,7 @@ bash scripts/rerun-web12.sh mawi --resume
   `prefix_stats.csv`（Overallは `summary.json`）の値と一致しなければ停止する。ダッシュボードでDと
   並べて描く件数が、Dを計算したのと同じフロー集合のものであることを保証するため。一致したことを
   `summary.json` の `ks_consistency.flows_packets_bytes_match` に記録する。
-- `render` の `--input` は1〜4個。選定方法は互いに違い、dataset・run・対応表・Overallが同じでなければ停止する。
+- `render` の `--input` は1〜5個。選定方法は互いに違い、dataset・run・対応表・Overallが同じでなければ停止する。
 - `--rule` で対応表を差し替えられる。全文と sha256 を `summary.json` に記録する。Phase 1の出力例では
   `-classes-v2` は旧ポート構成から分類した出力のディレクトリ名に使っていた。データスキーマは `traffic-class-v1` のままで、既存の7クラスのbundleも描画できる。
   新旧の分類結果を比較する場合は、同一の通信構成とKSのbundleを使う。
@@ -378,7 +409,7 @@ KS 散布図の点と一覧表の行からも Prefix を選べる。重なった
 描画時に、bundle のハッシュ・共通 Overall・全 Prefix のクラス別件数と度数、厳密な KS と最大差位置を照合する。
 調整後 CDF は Python の正確な整数質量から描画用に正規化し、すべての support を保持する。
 `summary.json` に初期対象、出力ハッシュ、検証結果と入力 bundle の `selection_reuse` を保存する。
-CAIDA でも実際の Phase 2 bundle のパス4つを `--input` に指定して描画できる。
+CAIDA でも実際の Phase 2 bundle のパス（旧例では4つ）を `--input` に指定して描画できる。
 
 ### 同一通信クラス内のデータセット間比較
 

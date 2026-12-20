@@ -156,7 +156,11 @@ dpkt が解析できない。`flow.py` は記録長が元の長さより短い�
 
 区画化の直後が最も空きが少ない（約 145 GiB の見込み）。集計を終えた区画のファイルはその場で消える。
 
-### 15 分の保存済み結果から4方式を比較
+### 15 分の保存済み結果から5方式を比較
+
+4方式のWeb12集計に [バイト数上位を追加](traffic-class.md#web12) する。
+
+#### 従来の4方式
 
 既存のMPLSデカプセル化済みキャプチャ、canonical CSV、通信量基準と2段階Aguriの
 成果物をそのまま使う。[CAIDA PC用の設定と共通コマンド](ranked-prefix-selection.md#caida-pc)
@@ -194,4 +198,4 @@ uv run python -m mawi_global_analysis.aguri_two_stage run --root "$PWD" --datase
 - 区画化の作業ディレクトリは既定でキャッシュの隣（`.partition-scratch-…`）にでき、終わると消える。
   `/tmp` は tmpfs なので `--flow-scratch` に指定しない。
 - 手順 3 の後、`flow_manifest.json` の `skipped_packet_counts` と `flow_partition_run.json` を確認する。
-- 現行の比較では、KSの4方式と上位 /24 選定ガイドの統合ダッシュボードを使う。
+- 従来の比較では、KSの4方式と上位 /24 選定ガイドの統合ダッシュボードを使う。

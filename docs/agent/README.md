@@ -53,7 +53,7 @@ For canonical-input **Aguri3→Agurim two-stage** packet/byte/flow experiments, 
 keeps the legacy RLS and fixed packet quickmerge, exact residual wire and immutable
 new runs; it does not replace the direct-prime or legacy conditions.
 
-For the separate flow- and packet-count top 30 rankings over observed /24s,
+For the separate flow, packet and byte top 30 rankings over observed /24s,
 read [the ranked selection guide](../guide/ranked-prefix-selection.md).
 
 For the per-native-prefix flow-size ECDF versus Overall IPv4 with exact KS,
