@@ -188,7 +188,7 @@ def test_v3_comparison_against_saved_v2_and_flow_size(tmp_path, font, class_tabl
 
     assert totals(a)['database']['flows'] == 0
     assert totals(b)['database']['flows'] == 1
-    assert len(totals(c)) == 13
+    assert len(totals(c)) == 12
     for side, bundle, column in (('before', b, 'before_class'), ('after', c, 'after_class')):
         counts = totals(bundle)
         assert counts == comparison['class_totals'][side]
@@ -244,11 +244,11 @@ def test_canonical_aggregation_and_chunk_independence(tmp_path, dataset):
     for name in ['class_frequencies.csv', 'class_size_stats.csv', 'composition_adjusted_ks.csv']:
         assert (output / name).read_bytes() == (other / name).read_bytes()
     stats = {(r['prefix'], r['traffic_class']): r for r in rows(output / 'class_size_stats.csv')}
-    assert len(stats) == 4 * 13
+    assert len(stats) == 4 * 12
     assert all(int(stats['overall_ipv4', name]['flows']) > 0 for name in tc.load_rule()[0].order)
-    assert stats[A, 'quic']['flows'] == '1' and stats[A, 'quic']['median'] == '3.0'
-    assert stats[A, 'web']['flows'] == '3' and stats[A, 'web']['median'] == '5.0'
-    assert stats[A, 'web']['le3_packet_share'] == str(1 / 3)
+    assert (A, 'quic') not in stats
+    assert stats[A, 'web']['flows'] == '4' and stats[A, 'web']['median'] == '4.0'
+    assert stats[A, 'web']['le3_packet_share'] == str(1 / 2)
     assert stats[A, 'ntp']['single_packet_share'] == '1.0' and stats[A, 'ntp']['x_star'] == '1'
     assert stats[A, 'dns']['median'] == '2.0' and stats[B, 'dns']['median'] == ''
     assert stats[A, 'other_wellknown']['flows'] == '2' and stats[A, 'other_wellknown']['median'] == '7.5'
@@ -283,7 +283,7 @@ def test_inconsistent_input_is_not_published(tmp_path, mutate):
     elif mutate == 'class_rule':
         update_summary(traffic_class, lambda s: s['class_rule'].update(text='changed'))
     elif mutate == 'class_totals':
-        change_file(traffic_class, 'class_composition.csv', lambda text: text.replace(',3,18,1805,', ',3,18,1806,', 1))
+        change_file(traffic_class, 'class_composition.csv', lambda text: text.replace(',4,21,2120,', ',4,21,2121,', 1))
     elif mutate == 'canonical':
         flow = next(root.glob('data/**/flows.csv'))
         flow.write_text(flow.read_text().replace('55000', '55100', 1))
@@ -325,7 +325,7 @@ def test_render_uses_only_phase2_bundles(tmp_path):
         assert (rendered / name).stat().st_size > 0
     data = dashboard_data(rendered)
     assert data['initial'] == {'method': 'volume', 'prefix': A, 'trafficClass': 'web'}
-    assert len(data['classes']) == 13
+    assert len(data['classes']) == 12
     method = data['methods'][0]
     by_prefix = {p['prefix']: p for p in method['prefixes']}
     assert set(by_prefix) == {A, B, '198.18.100.0/24'}
@@ -426,7 +426,7 @@ def test_pre_phase1_class_table_is_rejected(tmp_path, capsys):
     inputs = build_inputs(tmp_path, 'fixture', cls_text=LEGACY_RULE)
     out = tmp_path / 'phase2'
     assert aggregate(inputs, out) == 1
-    assert '13 classes' in capsys.readouterr().err
+    assert 'expected the saved Phase 1 table' in capsys.readouterr().err
     assert not out.exists()
 
 
@@ -744,3 +744,35 @@ def test_render_huge_adjusted_masses_and_a_single_flow(tmp_path):
     assert a['adjusted'] == probabilities
     assert all(isinstance(y, float) and 0 < y <= 1 for y in probabilities)
     assert b['flows'] == 1 and data['initial']['prefix'] == B
+
+
+def test_web12_v3_unequal_class_sizes(tmp_path):
+    # A contains TCP Web and DNS. Both UDP/443 flows are outside A.
+    flows = [
+        ('192.0.2.1', 55000, '203.0.113.1', 80, 6, 1, None),
+        ('192.0.2.2', 55000, '203.0.113.1', 53, 17, 2, None),
+        ('198.51.100.1', 55000, '203.0.113.1', 443, 17, 5, None),
+        ('198.51.100.2', 55000, '203.0.113.1', 443, 17, 5, None),
+    ]
+    root, _, _ = _save_run(tmp_path / 'source', 'fixture', flows, (A,))
+    ks = ks_analysis.export_results(ks_analysis.analyze_run(root, 'fixture', 'baseline'), tmp_path / 'ks')
+    for tag, config in [('old', 'traffic-classes-web13.yaml'), ('new', 'traffic-classes.yaml')]:
+        comp, _ = pc.run_bundle(root, 'fixture', None, tmp_path / f'pc-{tag}', selection_method='volume',
+                                ks_bundle=ks, class_rule_path=ROOT / 'configs' / config)
+        classes = tc.export(tc.classify(comp, ks), tmp_path / f'tc-{tag}')
+        sizes = tmp_path / tag
+        assert aggregate((root, ks, comp, classes), sizes) == 0
+        result, = rows(sizes / 'composition_adjusted_ks.csv')
+        assert (result['prefix'], result['flows'], result['exact_original']) == (A, '2', '1/2')
+        assert result['exact_adjusted'] == ('0' if tag == 'old' else '1/3')
+        stats = rows(sizes / 'class_size_stats.csv')
+        for prefix, total in [('overall_ipv4', 4), (A, 2)]:
+            group = [r for r in stats if r['prefix'] == prefix]
+            assert sum(int(r['flows']) for r in group) == total
+            assert sum(float(r['flow_share']) for r in group) == pytest.approx(1)
+    assert {int(r['packet_count']): int(r['frequency']) for r in rows(sizes / 'class_frequencies.csv')
+            if r['prefix'] == 'overall_ipv4' and r['traffic_class'] == 'web'} == {1: 1, 5: 2}
+    out = tmp_path / 'report'
+    assert main(['render', '--input', str(sizes), '--output', str(out)]) == 0
+    prefix = dashboard_data(out)['methods'][0]['prefixes'][0]
+    assert prefix['adjusted'] == pytest.approx([1 / 6, 2 / 3, 1])

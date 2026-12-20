@@ -243,6 +243,12 @@ actual application protocol. Additional communication behavior analysis is a
 separate future phase. See [the traffic class guide](../guide/traffic-class.md)
 and [the port composition guide](../guide/port-composition.md).
 
+The current 12-class table groups UDP/443 with TCP/80, 443, 8080 and 8443
+under `web` to account for possible HTTP/3 traffic. This port label does not
+establish HTTP/3 use. Keep historical 13-class bundles separate. Recount
+Web packet-count frequencies before normalization, then weight Overall
+class CDFs by each native prefix's flow shares for the adjusted KS.
+
 Compare A (45 assignments, v2), B (52 assignments, v2), and C (52 assignments,
 v3) against the same saved canonical population. B reuses the saved v2 port
 layout. C reads the canonical CSV. Its optional Overall comparison applies

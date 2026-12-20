@@ -6,7 +6,6 @@
 classes:
   - name: web
     tcp: [80, 443, 8080, 8443]
-  - name: quic
     udp: [443]
   - name: dns
     tcp: [53, 853]

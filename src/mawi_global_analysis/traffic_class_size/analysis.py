@@ -49,8 +49,10 @@ def saved_rule(record, parse, label):
 
 def saved_class_rule(record):
     rule = saved_rule(record, classes.parse_rule, 'traffic class')
-    if list(rule.order) != record.get('order') or len(rule.order) != 13:
-        raise ValueError('expected the saved Phase 1 table with 13 classes in recorded order')
+    # Reject pre-Phase 1 tables while accepting both saved and merged Web tables.
+    required = {'realtime', 'file_transfer', 'database'}
+    if list(rule.order) != record.get('order') or not required.issubset(rule.order):
+        raise ValueError('expected the saved Phase 1 table with realtime, file_transfer and database in recorded order')
     return rule
 
 

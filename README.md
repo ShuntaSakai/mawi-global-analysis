@@ -90,7 +90,9 @@ baseline runの各native PrefixとOverall IPv4のフローサイズ分布を比�
 
 KS値と同じフロー・所属で、各PrefixとOverallの（プロトコル, サービスポート）ごとのフロー数・
 パケット数・バイト数と割合を集計できます。[通信構成ガイド](docs/guide/port-composition.md)を参照してください。
-その結果を通信クラス（web・dns・vpn など）に分類し、ヒートマップ・100%積み上げ横棒・散布図ダッシュボードを
+現行の12通信クラスでは、HTTP/3 を考慮して UDP/443 を web に含めます。
+保存済みの4方式のKSから[Web12再解析](docs/guide/traffic-class.md#web12)を実行できます。
+通信クラスに分類した結果から、ヒートマップ・100%積み上げ横棒・散布図ダッシュボードを
 作れます。[通信クラスガイド](docs/guide/traffic-class.md)を参照してください。
 
 ## プレフィックス分布ダッシュボード

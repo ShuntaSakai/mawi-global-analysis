@@ -46,14 +46,14 @@ ADDED_PORTS = {
     ('udp', 5353): 'dns', ('udp', 853): 'dns',
     ('tcp', 989): 'file_transfer', ('tcp', 990): 'file_transfer',
 }
-CLASS_ORDER = ('web', 'quic', 'dns', 'mail', 'remote', 'vpn', 'ntp', *NEW_CLASSES,
+CLASS_ORDER = ('web', 'dns', 'mail', 'remote', 'vpn', 'ntp', *NEW_CLASSES,
                'other_wellknown', 'other_registered', 'undetermined')
 
 
 @pytest.fixture
 def class_table_45(tmp_path):
     path = tmp_path / 'table45.yaml'
-    path.write_text((ROOT / 'configs/traffic-classes.yaml').read_text().replace('udp: [53, 853, 5353]', 'udp: [53]')
+    path.write_text((ROOT / 'configs/traffic-classes-web13.yaml').read_text().replace('udp: [53, 853, 5353]', 'udp: [53]')
                     .replace(', 989, 990', '').replace('1433, 1521, ', '').replace(', 11211', ''))
     return path
 
@@ -86,13 +86,13 @@ def test_default_table_and_validation(tmp_path):
     assert [rule.classify(*key) for key in (('tcp', 443), ('udp', 443), ('udp', 53), ('tcp', 143),
                                             ('tcp', 3389), ('udp', 51820), ('udp', 123), ('udp', 1000),
                                             ('tcp', 1024), ('tcp', None))] == \
-        ['web', 'quic', 'dns', 'mail', 'remote', 'vpn', 'ntp', 'other_wellknown', 'other_registered',
+        ['web', 'web', 'dns', 'mail', 'remote', 'vpn', 'ntp', 'other_wellknown', 'other_registered',
          'undetermined']
     base = (ROOT / 'configs/traffic-classes.yaml').read_text()
     path = tmp_path / 'bad.yaml'
     for bad in (base.replace('udp: [443]', 'udp: [53]'),                  # duplicate udp/53
-                base.replace('name: quic', 'name: mixed'),                # reserved name
-                base.replace('name: quic', 'name: web'),                  # duplicate name
+                base.replace('name: dns', 'name: mixed'),                # reserved name
+                base.replace('name: dns', 'name: web'),                  # duplicate name
                 base.replace('dominant_min_share: 0.5', 'dominant_min_share: 2'),
                 base.replace('min_distinct_keys: 100', 'min_distinct_keys: 1.5'),
                 base.replace('tcp: [22, 23, 3389, 5900]', 'icmp: [8]'),
@@ -118,7 +118,7 @@ def test_added_port_assignments_are_the_only_rule_changes(tmp_path):
                 changed[protocol, port] = after
         assert current.classify(protocol, None) == legacy.classify(protocol, None) == 'undetermined'
     expected = {key: name for name, keys in NEW_CLASSES.items() for key in keys}
-    assert changed == expected | {('udp', 3389): 'remote'} | ADDED_PORTS
+    assert changed == expected | {('udp', 3389): 'remote', ('udp', 443): 'web'} | ADDED_PORTS
     with pytest.raises(ValueError, match='tcp/3478 is listed in both realtime and file_transfer'):
         analysis.parse_rule(text.replace('873, 989, 990]', '873, 989, 990, 3478]'))
 
@@ -220,11 +220,11 @@ def font():
         pytest.skip('no Japanese font available to matplotlib')
 
 
-def test_paper_figures_fit_all_thirteen_classes(font):
+def test_paper_figures_fit_all_twelve_classes(font):
     bundle = {'order': list(CLASS_ORDER), 'summary': {'selection_method': 'volume',
               'run_name': 'agurim-ipv4-tcp-udp-v4', 'selection_run': None},
-              'prefixes': pd.DataFrame([{'prefix': 'overall_ipv4', 'flows': '130',
-                                        **{f'{name}_flow_share': '0.076923' for name in CLASS_ORDER}}])}
+              'prefixes': pd.DataFrame([{'prefix': 'overall_ipv4', 'flows': '120',
+                                        **{f'{name}_flow_share': str(1 / len(CLASS_ORDER)) for name in CLASS_ORDER}}])}
     heatmap = tc_figure.heatmap(bundle, font)
     try:
         stacked = tc_figure.stacked(bundle, font)
@@ -233,7 +233,7 @@ def test_paper_figures_fit_all_thirteen_classes(font):
             assert paper.get_figwidth() * 25.4 == pytest.approx(150)
         heatmap_ax = heatmap.axes[0]
         labels = heatmap_ax.get_xticklabels()
-        assert heatmap_ax.images[0].get_array().shape == (1, 13)
+        assert heatmap_ax.images[0].get_array().shape == (1, 12)
         assert [label.get_text() for label in labels] == list(CLASS_ORDER)
         bounds = [label.get_window_extent() for label in labels]
         assert all(not a.overlaps(b) for a, b in combinations(bounds, 2))
@@ -245,9 +245,9 @@ def test_paper_figures_fit_all_thirteen_classes(font):
         assert stacked.bbox.x0 <= bounds.x0 and bounds.x1 <= stacked.bbox.x1
         assert stacked.bbox.y0 <= bounds.y0 < bounds.y1 <= stacked.axes[0].xaxis.label.get_window_extent().y0
         colors = tc_figure.class_colors(list(CLASS_ORDER))
-        assert list(colors.values())[:7] == ['#257de0', '#f47230', '#00b894', '#f2a600',
+        assert list(colors.values())[:6] == ['#257de0', '#00b894', '#f2a600',
                                              '#ee7fac', '#008a17', '#6a4ce2']
-        assert len(set(colors.values())) == 13
+        assert len(set(colors.values())) == 12
         assert {n: colors[n] for n in analysis.FALLBACK} == {
             'other_wellknown': '#7a7a7a', 'other_registered': '#b4b4b4', 'undetermined': '#e4e4e4'}
         assert stacked.axes[0].containers[-1].patches[0].get_hatch() == '//////'

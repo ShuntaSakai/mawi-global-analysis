@@ -20,14 +20,16 @@
 
 ### Phase 1 のサービス候補
 
-既存の `web`、`quic`、`dns`、`mail`、`remote`、`vpn`、`ntp` に次の3クラスを加え、
-名前付き10クラスと予備3クラスの計13クラスを使う。
+`web`、`dns`、`mail`、`remote`、`vpn`、`ntp` に次の3クラスを加え、
+名前付き9クラスと予備3クラスの計12クラスを使う。
+HTTP/3 を考慮し、TCP/80・443・8080・8443 と UDP/443 を `web` にまとめる。
+UDP/443 の全フローが HTTP/3 とは限らない。旧13クラス表は `configs/traffic-classes-web13.yaml` に保存した。
 
 | クラス | TCP | UDP | ポートの選定根拠 |
 | --- | --- | --- | --- |
 | `realtime` | 3478, 5349, 5060, 5061 | 3478, 5349, 5060, 5061 | STUN/TURN（3478・5349）、SIP/SIPS（5060・5061） |
-| `file_transfer` | 20, 21, 139, 445, 873 | — | FTPデータ・制御（20・21）、SMB関連（139・445）、rsync（873） |
-| `database` | 3306, 5432, 6379, 27017 | — | MySQL（3306）、PostgreSQL（5432）、Redis（6379）、MongoDB（27017） |
+| `file_transfer` | 20, 21, 139, 445, 873, 989, 990 | — | FTPデータ・制御（20・21）、SMB関連（139・445）、rsync（873） |
+| `database` | 1433, 1521, 3306, 5432, 6379, 11211, 27017 | — | MySQL（3306）、PostgreSQL（5432）、Redis（6379）、MongoDB（27017） |
 
 ポートをサービス候補の手掛かりにする。別用途でのポート使用や非標準ポートでの通信もあるため、
 対応表だけで実際のアプリケーションプロトコルを特定することはできない。Teams・Zoomなどの製品固有ポートは表の対象外。
@@ -39,9 +41,39 @@ Phase 2 では[クラス別フローサイズ分布と構成比調整](#phase-2-
 
 ## 実行
 
-現在の4方式を Service Port v3 で集計・比較する手順は
-[上位 /24 選定ガイド](ranked-prefix-selection.md#mawiとcaidaの本番実行)を参照。
-保存済みの `volume` と `flow_count` のbundleに、新規の `top24_flow` と `top24_packet` を加える。
+### Web12
+
+各 Linux PC のリポジトリルートから Bash・flock・uv で実行する。CAIDA では `mawi` を `caida` に替える。
+
+```bash
+bash scripts/rerun-web12.sh mawi --check-only
+bash scripts/rerun-web12.sh mawi
+# 中断後
+bash scripts/rerun-web12.sh mawi --resume
+```
+
+- [本番の入力パス](ranked-prefix-selection.md#mawiとcaidaの本番実行)を使い、両PCとも
+  `results/$DATASET/flow-size-ks-<run>` の4組と、基準run、canonical CSV、選定台帳を用意する。
+  MAWIのフロー数基準のKSディレクトリ末尾は `-v4`、記録された選定runは `canonical-2stage-flow-t1-h0`。
+  選定manifestの変更・欠損には下記の保存済み選定の検証を適用する。
+- `--check-only` はCSV全体のハッシュ計算とKS度数の検算を含む。集計・描画は行わない。
+  日本語フォントは `~/fonts/HaranoAjiGothic-Regular.otf` を優先し、なければ自動検出する。
+  `data/iana/service-names-port-numbers-2026-12-10.csv` があれば登録情報を表示する。
+- v3 は推定時に表のハッシュを固定するため、旧ポート構成も再集計する。UDP/443 は名前付きで、
+  1024以上の `preferred` の対象外。同一フローの両端は同じプロトコルであり、旧 web は TCP のみ、
+  旧 quic は UDP/443 のみなので `same_class` の成立条件は変わらない。
+  Phase 2 は統合後の度数から Web の CDF を作り、Prefix のフロー数構成比で Overall の各クラスの CDF を重み付けする。
+- `volume`、`flow_count`、`top24_flow`、`top24_packet` の順に Native Prefix のみを処理する。
+  出力は `results/$DATASET/top24-service-port-v3-web12/<方式>/{composition,classes,sizes}`。
+  統合表示は同じ出力ルートの `figures/dashboard.html` と `size-report/index.html`。
+- `tail -f logs/web12-mawi.log` で進捗を確認する。再開時は保存済みの規則・入力来歴・CSV・描画ファイルを照合する。
+  不一致時は上書きせず停止する。破損した新出力は依存する後続出力と一緒に別名で保管してから再開する。
+- 旧 `top24-service-port-v3/size-report/summary.json` の inputs が指す集計があれば、方式ごとに
+  Overall・各Prefixで旧 web と quic の度数を足し、新 web と照合する。他クラスの度数、選定、元の KS も照合する。
+  ログで4方式の `Web13 -> Web12 matched` を確認する。旧集計がない場合は `comparison skipped` と記録する。
+  調整後の距離と減少量は新旧の `composition_adjusted_ks.csv` の `d_adjusted`、`delta_d` で比較する。
+
+### 各コマンドの検証
 
 - `classify` の `--ks-bundle` は、通信構成を集計したときに照合したKS出力でなければ停止する
   （通信構成の `summary.json` に記録された sha256 と比べる）。入力CSVの sha256 も照合する。
@@ -94,7 +126,7 @@ Phase 2 では[クラス別フローサイズ分布と構成比調整](#phase-2-
 - フロー数・パケット数・バイト数は `classify` でKS出力と一致を確認した値なので、フローサイズKSのダッシュボードの表と同じ値になる。
 
 論文用の図は幅150 mm。積み上げ棒の追加色は `realtime` が赤（`#ec4647`）、`file_transfer` が茶（`#7d4b2d`）、
-`database` が紺（`#263e78`）。13クラスのヒートマップでは列ラベルを70度傾け、積み上げ棒の凡例は4列で図の下に置く。
+`database` が紺（`#263e78`）。12クラスのヒートマップでは列ラベルを70度傾け、積み上げ棒の凡例は4列で図の下に置く。
 行ラベルは「Prefix D=… n=…」で、`many_ports_syn` のPrefixには ◆ を付ける。
 
 ## 証拠の範囲
@@ -176,6 +208,7 @@ PY
 
 ### Overall の `undetermined` 診断と UDP/3389 の比較
 
+この診断は旧13クラス専用。実行例の `--rule` には当時の UDP/3389 修正後の45件の表を指定する。
 修正後の表では UDP/3389 を `remote` に分類する。保存済みのポート構成と対応する KS を使って
 `classify` を再実行し、修正後の分類を新しいディレクトリに出す。既存の13クラスの出力が修正前の比較対象になる。
 次の例は通信量基準を使う。再描画時に他の選定方式も表示する場合は、修正後の分類と対応するポート構成を
@@ -191,7 +224,7 @@ AUDIT="$R/traffic-class-undetermined-udp3389"
 IANA=data/iana/service-names-port-numbers-2026-12-10.csv
 
 uv run python -m mawi_global_analysis.traffic_class classify \
-  --composition "$COMP" --ks-bundle "$R/flow-size-ks-$S" --output "$AFTER"
+  --composition "$COMP" --ks-bundle "$R/flow-size-ks-$S" --rule "${RULE45:?45件の旧表を指定}" --output "$AFTER"
 
 uv run python -m mawi_global_analysis.traffic_class audit-undetermined \
   --before "$BEFORE" --after "$AFTER" --composition "$COMP" \
@@ -251,7 +284,7 @@ R=results/202604081400
 BASE=agurim-ipv4-tcp-udp-v4
 KS="$R/flow-size-ks-$BASE"
 LEGACY="$R/port-composition-$BASE"
-RULE=configs/traffic-classes.yaml
+RULE=configs/traffic-classes-web13.yaml
 OUT="$R/service-port-rule-comparison"
 
 (
@@ -272,7 +305,7 @@ OUT="$R/service-port-rule-comparison"
 ## Phase 2 のフローサイズ分布
 
 `mawi_global_analysis.traffic_class_size aggregate` は選定方法ごとに KS、ポート構成 v2 または v3、
-Phase 1 の13クラスの bundle と、KS が参照する保存済み run・canonical flow CSV を使う。
+Phase 1 の同一クラス表の bundle と、KS が参照する保存済み run・canonical flow CSV を使う。
 集計ルールは2種類とも入力 bundle に保存された全文と SHA-256 を使う。範囲は canonical 双方向
 IPv4 TCP/UDP の全フロー。サイズは `packet_count`。各 native Prefix は `src_ip OR dst_ip` で
 数え、同じ Prefix 内の両端は1件、別々の Prefix に属するフローはそれぞれ1件となる。

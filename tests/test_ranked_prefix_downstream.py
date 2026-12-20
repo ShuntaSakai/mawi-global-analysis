@@ -41,7 +41,7 @@ def _bundles(root, dataset, *, legacy_methods):
                                      selection_method=method, ks_bundle=ks_dir, class_rule_path=RULE)
         classified = tc.export(tc.classify(comp, ks_dir), root / f'tc-{method}')
         sizes = size.run_bundle(root, ks_dir, comp, classified, root / f'size-{method}')
-        assert len(tc.load_bundle(classified)['order']) == 13
+        assert len(tc.load_bundle(classified)['order']) == 12
         assert result.rule_record['sha256']
         assert json.loads((comp/'summary.json').read_text())['schema_version'] == pc.V3_SCHEMA
         output[method] = (classified, comp, sizes)
@@ -61,6 +61,8 @@ def test_two_ranked_modes_and_existing_methods_render_and_compare(tmp_path, font
     scatter = json.loads(html.split('const DATA = ', 1)[1].split(';\n', 1)[0])
     details = json.loads(html.split('id="port-detail-data" type="application/json">')[1].split('</script>')[0])
     assert scatter['methods'] == details['methods'] == list(METHODS)
+    assert details['classes'] == list(tc.load_rule()[0].order)
+    assert 'quic' not in details['classes']
     assert scatter['methodLabels'] == details['methodLabels']
     assert len(scatter['points']) == 62
     assert len(details['targets']) == 63
@@ -76,6 +78,8 @@ def test_two_ranked_modes_and_existing_methods_render_and_compare(tmp_path, font
                            method='top24_packet', prefix=shared, traffic_class='web', font=font)
     html2 = (phase2/'index.html').read_text()
     assert all(method in html2 for method in METHODS)
+    from test_traffic_class_size import dashboard_data
+    assert [c['name'] for c in dashboard_data(phase2)['classes']] == details['classes']
     assert html2.count(shared) > 1
     for method in ('top24_flow', 'top24_packet'):
         comparison = compare_class([bundles[method][2], remote[method][2]], tmp_path/f'compare-{method}',
@@ -128,3 +132,40 @@ def test_saved_ks_reuse_rejects_relabelled_ranked_manifest(tmp_path, change):
     with pytest.raises(ValueError, match='ranked selection (mode or rank checksum|identity) differs'):
         pc.analyze(tmp_path, 'fixture', None, selection_method='top24_flow', ks_bundle=old_ks,
                    use_saved_selection=True)
+
+
+def test_web12_rerun(tmp_path, monkeypatch, font):
+    from argparse import Namespace
+    monkeypatch.syspath_prepend(str(RULE.parents[1] / 'scripts'))
+    import rerun_web12 as runner
+
+    dataset = '202604081400'
+    _bundles(tmp_path, dataset, legacy_methods=True)
+    paths = {method: tmp_path / f'ks-{method}' for method in METHODS}
+    monkeypatch.setattr(runner, 'BASE', 'baseline')
+    monkeypatch.setattr(runner, 'FLOW', 'two-stage-fixture')
+    for method in METHODS[2:]:
+        name = pc.read_ks_bundle(paths[method])['selection_run']
+        paths[method] = paths[method].rename(tmp_path / f'flow-size-ks-{name}')
+    flows = ks._input_paths(tmp_path, dataset, 'baseline')['flows']
+    digest = sha256_file(flows)
+    path = paths['volume']
+    old, _ = pc.run_bundle(tmp_path, dataset, None, tmp_path / 'old', selection_method='volume',
+                           ks_bundle=path, class_rule_path=RULE.with_name('traffic-classes-web13.yaml'))
+    classes = tc.export(tc.classify(old, path), tmp_path / 'old-classes')
+    sizes = size.run_bundle(tmp_path, path, old, classes, tmp_path / 'old-sizes')
+    previous = dict(path=str(sizes), summary_sha256=sha256_file(sizes / 'summary.json'))
+    manifest = tmp_path / 'results' / dataset / 'top24-service-port-v3/size-report/summary.json'
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps(dict(canonical_flows_sha256=digest, inputs=dict(volume=previous))))
+    out = tmp_path / 'new'
+    args = Namespace(check_only=True, resume=False)
+    runner.execute(tmp_path, dataset, flows, paths, out, args)
+    assert not out.exists()
+    args.check_only = False
+    runner.execute(tmp_path, dataset, flows, paths, out, args)
+    args.resume = True
+    runner.execute(tmp_path, dataset, flows, paths, out, args)
+    (out / 'volume/sizes/class_frequencies.csv').write_text('broken')
+    with pytest.raises(ValueError, match='sha256'):
+        runner.execute(tmp_path, dataset, flows, paths, out, args)

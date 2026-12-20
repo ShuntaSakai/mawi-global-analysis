@@ -37,7 +37,12 @@ def class_colors(order: list[str]) -> dict[str, str]:
     named = [name for name in order if name not in NEUTRAL]
     if len(named) > len(CATEGORICAL):
         raise ValueError(f'at most {len(CATEGORICAL)} named classes can be drawn; fold the rest into other')
-    return {**dict(zip(named, CATEGORICAL)), **{name: NEUTRAL[name] for name in order if name in NEUTRAL}}
+    # Preserve the original study colours when a class is omitted.
+    original = ('web', 'quic', 'dns', 'mail', 'remote', 'vpn', 'ntp', 'realtime', 'file_transfer', 'database')
+    known = dict(zip(original, CATEGORICAL))
+    spare = iter(color for name, color in known.items() if name not in named)
+    colors = {name: known[name] if name in known else next(spare) for name in named}
+    return {**colors, **{name: NEUTRAL[name] for name in order if name in NEUTRAL}}
 
 
 def ordered_rows(prefixes) -> list[dict[str, Any]]:

@@ -121,7 +121,7 @@ def test_improved_priority_ports_come_from_named_protocol_assignments():
 
     rule, raw, _, _ = load_rule()
     assert [sum(len(ports[p]) for _, ports in rule.classes) for p in ('tcp', 'udp')] == [37, 15]
-    assert len(rule.order) == 13
+    assert len(rule.order) == 12
     lookup = rule.port_lookup()
     assert lookup.preferred_ports(6) == (
         1194, 1433, 1521, 1723, 3306, 3389, 3478, 5060, 5061, 5349, 5432, 5900, 6379,
@@ -486,3 +486,17 @@ def test_cli(saved, tmp_path, capsys):
     assert main(['aggregate', '--root', str(saved[0]), '--dataset', 'fixture', '--selection-method',
                  'volume', '--output', str(tmp_path / 'no-run')]) == 1
     assert '--run is required' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('protocol,port,name', [
+    (6, 80, 'web'), (6, 443, 'web'), (6, 8080, 'web'), (6, 8443, 'web'),
+    (17, 443, 'web'), (17, 3389, 'remote'),
+])
+def test_web12_service_endpoint(protocol, port, name):
+    from mawi_global_analysis.traffic_class.analysis import load_rule
+
+    rule = load_rule()[0]
+    chosen, _, _ = service_port.classify([55000], [port], syn_receiver_side=[NONE],
+                                         protocol=[protocol], class_lookup=rule.port_lookup())
+    assert chosen[0] == port
+    assert rule.classify('tcp' if protocol == 6 else 'udp', chosen[0]) == name

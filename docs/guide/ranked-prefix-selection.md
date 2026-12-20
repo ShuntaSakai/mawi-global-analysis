@@ -52,6 +52,9 @@ membership由来の値と一致すること、成果物の内容・行数・ハ�
 
 ## MAWIとCAIDAの本番実行
 
+**既存の4方式のKSから12クラスで再解析する場合は [Web12](traffic-class.md#web12) を実行する。**
+以下は13クラスで上位 /24 を初めて追加したときの手順。旧表を指定し、同じ表の既存2方式と組み合わせる。
+
 両PCともリポジトリルートで、該当する変数ブロックを設定してから共通コマンドを Bash で実行する。
 以下のパスは保存済みの本番KSと Service Port v3 の出力来歴に対応する。保存先が異なる環境では
 `FLOWS` と既存bundleのディレクトリを実際の保存先に合わせる。既存の2方式には、同じ
@@ -84,7 +87,7 @@ FLOW_SELECTION=canonical-2stage-flow-t1-h0
   VOLUME_V3="$R/service-port-v3"
   FLOW_V3="$VOLUME_V3/resume.BxtMx6"
   OUT="$R/top24-service-port-v3"
-  RULE=configs/traffic-classes.yaml
+  RULE=configs/traffic-classes-web13.yaml
   FONT_ARGS=()
   if [[ -f "$HOME/fonts/HaranoAjiGothic-Regular.otf" ]]; then
     FONT_ARGS=(--font-file "$HOME/fonts/HaranoAjiGothic-Regular.otf")
