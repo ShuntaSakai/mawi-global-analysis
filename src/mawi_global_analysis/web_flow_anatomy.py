@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from mawi_global_analysis import service_port
+from mawi_global_analysis import flow, service_port
 from mawi_global_analysis.flow_size_ks.analysis import (
     OVERALL, _file_state, _input_paths, _ipv4_to_int, _native_prefixes,
 )
@@ -71,7 +71,32 @@ def capture_window(path, capture):
     if bounds[1] - bounds[0] != 900:
         raise ValueError('expected a 15-minute capture window')
     return dict(path=str(path), sha256=sha256(raw).hexdigest(), capture_sha256=capture,
-                start=bounds[0], end=bounds[1])
+                source='capture_window_json', end_inclusive=False, start=bounds[0], end=bounds[1])
+
+
+def pcap_window(path, capture):
+    """Use file order, before any flow filters. The last record is inside the window."""
+    before = _file_state({'pcap': path})
+    print(f'Checking baseline capture SHA-256: {path}', flush=True)
+    if sha256_file(path) != capture:
+        raise ValueError('PCAP SHA-256 differs from baseline input')
+    print('Reading first and last capture records', flush=True)
+    first = last = None
+    count = 0
+    for count, (stamp, _, _, _) in enumerate(flow.iter_capture_packet_records(path), 1):
+        if count == 1:
+            first = stamp
+        last = stamp
+        if count % 100_000_000 == 0:
+            print(f'PCAP records read: {count:,}', flush=True)
+    if before != _file_state({'pcap': path}):
+        raise ValueError('PCAP changed during window scan')
+    if not count:
+        raise ValueError('empty PCAP')
+    if not first < last:
+        raise ValueError('invalid first/last PCAP timestamp bounds')
+    return dict(source='pcap_first_last', path=str(path), capture_sha256=capture,
+                records=count, start=first, end=last, end_inclusive=True)
 
 
 def references(base, dataset, pin, capture, rule):
@@ -117,8 +142,9 @@ def stream(flows, chunksize, lookup, files, window, edge):
             labels = lookup.class_ids(ports.protocol, ports.service, ports.class_only)
             start = frame.start_time.to_numpy(float)
             end = frame.end_time.to_numpy(float)
+            within_end = end <= window['end'] if window['end_inclusive'] else end < window['end']
             valid = (np.isfinite(start) & np.isfinite(end) & (start >= window['start'])
-                     & (end < window['end']) & (end >= start))
+                     & within_end & (end >= start))
             if not valid.all():
                 i = np.flatnonzero(~valid)[0]
                 raise ValueError(f'invalid timestamps for capture window: start={start[i]}, end={end[i]}')
@@ -206,7 +232,7 @@ def summarize(files, order, sets, expected, config):
     return rows, histogram, checked
 
 
-def run(root, dataset, *, window_path=None, chunksize=250_000):
+def run(root, dataset, *, window_path=None, pcap=None, chunksize=250_000):
     pin = PINS[dataset]
     base = root / 'results' / dataset
 
@@ -215,9 +241,17 @@ def run(root, dataset, *, window_path=None, chunksize=250_000):
         manifest = paths['run_manifest'].read_bytes()
         if sha256(manifest).hexdigest() != pin['manifest']:
             raise ValueError('Web12 baseline manifest mismatch')
-        capture = json.loads(manifest)['input']['sha256']
+        baseline = json.loads(manifest)['input']
+        capture = baseline['sha256']
         flows = paths['flows']
-        window = capture_window(window_path or flows.with_name('capture_window.json'), capture)
+        if pcap is None:
+            window = capture_window(window_path or flows.with_name('capture_window.json'), capture)
+        else:
+            if window_path is not None:
+                raise ValueError('choose one capture window source')
+            path = root / Path(baseline['path'] if pcap == 'auto' else pcap).expanduser()
+            if not path.is_file():
+                raise FileNotFoundError(f'baseline PCAP missing: {path}. Specify --pcap PATH')
         rule, _, digest, _ = load_rule(CONFIGS / 'traffic-classes.yaml')
         if digest != CLASS_HASH or sha256_file(CONFIGS / 'port-composition-v3.yaml') != SERVICE_HASH:
             raise ValueError('Web12 rule hash mismatch')
@@ -237,6 +271,8 @@ def run(root, dataset, *, window_path=None, chunksize=250_000):
         before = _file_state({'flows': flows})
         if sha256_file(flows) != pin['canonical']:
             raise ValueError('canonical flows SHA-256 differs from Web12')
+        if pcap is not None:
+            window = pcap_window(path, capture)
         prefixes = list(dict.fromkeys(p for p, _ in expected))
         with TemporaryDirectory(dir=work.parent) as scratch:
             files = {(p, c): Path(scratch) / f'{i}-{c}' for i, p in enumerate(prefixes)
@@ -254,6 +290,8 @@ def run(root, dataset, *, window_path=None, chunksize=250_000):
                 writer.writerows(table)
             outputs[filename] = dict(sha256=sha256_file(target), row_count=len(table))
         code = code_identity()
+        if pcap is not None:
+            code['module_sha256']['flow.py'] = sha256_file(Path(flow.__file__))
         code['module_sha256'][Path(__file__).name] = sha256_file(Path(__file__))
         summary = dict(schema_version=VERSION, dataset_id=dataset, run_name=RUN, code=code,
                        canonical_flows_sha256=pin['canonical'], flows_path=str(flows),
@@ -272,7 +310,10 @@ def run(root, dataset, *, window_path=None, chunksize=250_000):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dataset', choices=PINS)
-    parser.add_argument('--capture-window', type=Path, help='capture window JSON bound to the run input')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--pcap', nargs='?', const='auto', metavar='PATH',
+                        help='use first/last packet timestamps from baseline PCAP (default path from run)')
+    source.add_argument('--capture-window', type=Path, help='capture window JSON bound to the run input')
     parser.add_argument('--chunksize', type=int, default=250_000)
     args = parser.parse_args()
-    print(run(Path.cwd(), args.dataset, window_path=args.capture_window, chunksize=args.chunksize))
+    print(run(Path.cwd(), args.dataset, window_path=args.capture_window, pcap=args.pcap, chunksize=args.chunksize))

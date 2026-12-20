@@ -10,8 +10,8 @@
 リポジトリのルートで該当する一方を実行する。
 
 ```bash
-uv run python -m mawi_global_analysis.web_flow_anatomy 202604081400
-uv run python -m mawi_global_analysis.web_flow_anatomy caida-20240718-1900-15m
+uv run python -m mawi_global_analysis.web_flow_anatomy 202604081400 --pcap
+uv run python -m mawi_global_analysis.web_flow_anatomy caida-20240718-1900-15m --pcap
 ```
 
 - 基準 run は両方とも `agurim-ipv4-tcp-udp-v4`。run_manifest.json の flows を読み、
@@ -21,19 +21,27 @@ uv run python -m mawi_global_analysis.web_flow_anatomy caida-20240718-1900-15m
   phase2-data に基づき、基準 manifest、canonical CSV、規則、Native Prefix 集合の
   SHA-256 を固定した。集合は方式別に CIDR 文字列を辞書順に並べた辞書を
   `json.dumps(sets, sort_keys=True)` で UTF-8 化してハッシュする。
-- **観測区間の記録が必須**。flows.csv と同じ場所の `capture_window.json`、
-  または `--capture-window /path/to/record.json` で既存の区間記録を指定する。
-  リポジトリの capture_window 形式の `output_sha256` が run の input.sha256 と一致し、
-  タイムゾーン付き ISO 8601 の `window_start`、`window_end` が900秒差であること。
-  現行 flow_manifest.json 単体では両端を確認できない。CAIDA の全体デカプセル化で
-  window が null の場合も使用不可。記録がなければ停止し、ID やフローの最小・最大時刻で補わない。
-  区間 [開始, 終了) 外または時刻逆転の IPv4 フローでも停止する。
+- `--pcap` は基準 run の input.path を使う。移動済みなら
+  `--pcap /path/to/capture.pcap.gz` と指定する。CAIDA は本番の MPLS 除去後の
+  ファイルを使う。ファイルそのものの SHA-256 が input.sha256 と一致する必要がある。
+  圧縮された入力はそのまま渡す。PCAP/PCAPNG を最後まで順に読み、1億件ごとに進捗を表示する。
+- フィルタ適用前の全パケットの記録順で **先頭と末尾の時刻を両端に含める**。
+  時刻の最小・最大への置換や900秒への丸めは行わない。summary.json の capture_window に
+  source（pcap_first_last）、path、capture_sha256、records、start と end（Unix 秒）、
+  end_inclusive を記録する。空、破損、開始以上に進まない終了時刻、区間外または
+  時刻逆転の IPv4 フローは停止条件となる。
+- 従来の JSON 方式も利用できる。`--pcap` を省くと flows.csv 隣の
+  `capture_window.json` または `--capture-window PATH` を使う。output_sha256 が
+  input.sha256 と一致し、タイムゾーン付き ISO 8601 の window_start、window_end が
+  900秒差の記録が必要。この方式は [開始, 終了) とし、記録がなければ停止する。
 - CSV のハッシュ確認後に既定25万行ずつ読み込む（`--chunksize` で変更可）。
   保存済み Phase 2 の件数から、一時領域は Overall と重複を除いた各 CIDR の
   延べフロー数 × 33 bytes。MAWI 約1.95 GiB、CAIDA 約8.24 GiB。
   results 側で各4、12 GiB 以上の空きを推奨。分位点計算時のメモリは最大の
   1集団・1クラスの件数に依存する。既存の KS・通信構成の実行時間から SSD 環境で
-  MAWI 15〜45分、CAIDA 1〜3時間を見込む。いずれもこの集計の実測値ではない。
+  CSV 集計に MAWI 15〜45分、CAIDA 1〜3時間を見込む。PCAP 照合と走査の時間は別途必要。
+  仮に毎秒20万〜40万件なら1億件あたり約4〜8分、CAIDA 約74億件で約5〜10時間。
+  いずれもこの処理の実測値ではない。展開済み PCAP の保存領域は不要。
 
 ## 定義と出力
 

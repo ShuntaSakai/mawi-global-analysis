@@ -1,5 +1,7 @@
 """Synthetic canonical rows and saved Web12 Phase 2 identities."""
 import csv
+import gzip
+import struct
 import json
 from pathlib import Path
 
@@ -18,6 +20,12 @@ def read(path):
         return list(csv.DictReader(stream))
 
 
+def capture_bytes(stamps):
+    header = struct.pack('<IHHIIII', 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+    return header + b''.join(struct.pack('<IIII', sec, usec, 14, 60) + bytes(14)
+                             for sec, usec in stamps)
+
+
 @pytest.fixture
 def case(tmp_path, monkeypatch):
     base = tmp_path / 'results' / 'fixture'
@@ -33,11 +41,14 @@ def case(tmp_path, monkeypatch):
         '4,6,192.0.2.129,8.8.8.8,80,60000,,,30,30,4,200,100\n'
         '4,17,192.0.2.1,8.8.8.8,53,50000,,,1,1,1,90,90\n'
         '6,6,::1,::2,80,80,,,0,899,9,900,900\n')
+    pcap = tmp_path / 'input.pcap.gz'
+    pcap.write_bytes(gzip.compress(capture_bytes([(1, 0), (250, 0), (890, 0)])))
+    digest = sha256_file(pcap)
     manifest = run / 'run_manifest.json'
-    manifest.write_text(json.dumps({'input': {'sha256': 'a'*64},
+    manifest.write_text(json.dumps({'input': {'sha256': digest, 'path': pcap.name},
                                     'artifacts': {'flows': {'path': 'flows.csv'}}}))
     window = tmp_path / 'capture_window.json'
-    window.write_text(json.dumps(dict(output_sha256='a'*64, window_start='1970-01-01T00:00:00Z',
+    window.write_text(json.dumps(dict(output_sha256=digest, window_start='1970-01-01T00:00:00Z',
                                       window_end='1970-01-01T00:15:00Z')))
     sets = {m: [PREFIX] for m in anatomy.METHODS}
     pin = dict(canonical=sha256_file(flows), manifest=sha256_file(manifest),
@@ -53,7 +64,7 @@ def case(tmp_path, monkeypatch):
                     port_composition_schema=phase.V3_SCHEMA, class_rule=record,
                     service_port_rule=dict(text=service, sha256=anatomy.SERVICE_HASH),
                     canonical_flows_sha256=pin['canonical'], files={},
-                    provenance=dict(source_run_manifest_sha256=pin['manifest'], source_input_sha256='a'*64))
+                    provenance=dict(source_run_manifest_sha256=pin['manifest'], source_input_sha256=digest))
         ids = ['fixture', anatomy.RUN, '', method]
         rows = []
         for prefix, totals in [(phase.OVERALL, (4, 15, 1460)), (PREFIX, (3, 11, 1260))]:
@@ -109,7 +120,7 @@ def test_stops(case, failure):
     if failure == 'window':
         window.unlink()
     elif failure == 'capture':
-        window.write_text(window.read_text().replace('a'*64, 'b'*64))
+        window.write_text(window.read_text().replace(sha256_file(root / 'input.pcap.gz'), 'b'*64))
     elif failure == 'csv':
         with (root / 'flows.csv').open('a') as stream:
             stream.write('\n')
@@ -127,3 +138,33 @@ def test_stops(case, failure):
     with pytest.raises((ValueError, FileNotFoundError), match='window|canonical|flows|prefix'):
         anatomy.run(root, 'fixture')
     assert not out.exists()
+
+
+def test_pcap_window(case):
+    root, out = case
+    (root / 'capture_window.json').unlink()
+    anatomy.run(root, 'fixture', pcap='auto', chunksize=2)
+    window = json.loads((out / 'summary.json').read_text())['capture_window']
+    assert (window['start'], window['end'], window['records']) == (1, 890, 3)
+    assert window['capture_sha256'] == sha256_file(root / 'input.pcap.gz')
+    assert window['source'] == 'pcap_first_last'
+    assert window['end_inclusive'] is True
+
+
+def test_record_order_and_fractional_seconds(tmp_path):
+    path = tmp_path / 'raw.pcap'
+    path.write_bytes(capture_bytes([(2, 500000), (1, 0), (902, 0), (901, 250000)]))
+    window = anatomy.pcap_window(path, sha256_file(path))
+    assert (window['start'], window['end']) == (2.5, 901.25)
+
+
+@pytest.mark.parametrize('failure', ['hash', 'empty', 'reversed', 'truncated'])
+def test_bad_pcap(tmp_path, failure):
+    path = tmp_path / 'input.pcap'
+    raw = capture_bytes([] if failure == 'empty' else [(10, 0), (9, 0)])
+    path.write_bytes(raw[:-1] if failure == 'truncated' else raw)
+    digest = '0'*64 if failure == 'hash' else sha256_file(path)
+    with pytest.raises((ValueError, anatomy.flow.PcapParseError), match={
+        'hash': 'SHA-256', 'empty': 'empty', 'reversed': 'bounds', 'truncated': 'truncated',
+    }[failure]):
+        anatomy.pcap_window(path, digest)

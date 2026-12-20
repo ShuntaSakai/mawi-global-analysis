@@ -241,6 +241,8 @@ documents the remaining `flow_length` analysis API.
 Phase 2 selections and baseline canonical CSV. It checks identities and all
 12 class totals, then exports exact all/ge2 statistics and web packet-duration
 histograms separately. Selection, KS, adjustment and cache identities are unchanged.
-Synthetic tests only. Production requires a capture-bound 15-minute window
-record, which the standard flow manifest alone does not supply.
+Synthetic tests only. With `--pcap`, the inclusive bounds are the first and
+last packet timestamps in file order from the SHA-256-verified baseline input
+(post-MPLS decapsulation for CAIDA). The explicit JSON workflow retains its
+half-open 900-second window. Neither mode estimates bounds from flow rows.
 See [definitions and Linux commands](../guide/web-flow-anatomy.md).
