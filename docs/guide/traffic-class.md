@@ -389,6 +389,88 @@ Phase 1 と完全一致させてから bundle を公開する。
 最大差位置は同値なら最小の `packet_count` を使う。KS が 0 のときも同じ規則を適用する。
 `delta_d` は正なら縮小、負なら拡大を表す。距離は加法的でないため、差分を原因別の寄与率として扱えない。
 
+### Web12 の補助条件（未確立 TCP フローの除外）
+
+主解析は除外なしのまま残す。固定した各 Native Prefix と Overall の差が、観測上の
+未確立 TCP フローを両方から除くとどれだけ変わるかを記述する。再選定は行わない。
+
+- IPv4 TCP のうち `packet_count - syn_count - rst_count == 0` のフローだけを除く。
+  双方向の `syn_count` は SYN-ACK を含むため、`syn_ack_count` は別に引かない。
+  SYN のみ、SYN-ACK のみ、RST のみ、SYN→RST、SYN→SYN-ACK→RST が該当する。
+  負の値は残す。UDP はすべて残す。
+- service-port-v3 と Web12 の12クラス表を使い、IPv4 の送信元または宛先が同じ CIDR 内なら
+  1件と数える。UDP/443 を含む Web の度数を合算してからクラス内で正規化する。
+  除外後の Overall のクラス内 CDF と除外後の Prefix のフロー構成比で調整する。
+  1件でも残れば集計し、0件では件数と除外率を残し、KS、最大差位置、1パケット割合は空欄にする。
+
+#### Linux PC での実行
+
+リポジトリのルートから該当する1行を実行する。
+
+```bash
+uv run python -m mawi_global_analysis.web12_exclusion 202604081400 --pcap
+uv run python -m mawi_global_analysis.web12_exclusion caida-20240718-1900-15m --pcap
+```
+
+- 観測区間は [web-flow-anatomy](web-flow-anatomy.md) と同じ方法を使う。
+  `--pcap` は基準 run の入力（CAIDA は MPLS 除去後）を SHA-256 で照合し、記録順で
+  先頭と末尾の時刻を両端に含める。移動した場合は `--pcap PATH` を使う。
+  canonical の `flows.csv` の隣に対応する `capture_window.json` があれば
+  `--pcap` を省いて使える。別の場所なら `--capture-window PATH` を指定する。
+  JSON は入力ハッシュと900秒の区間を照合し、開始を含み終了を含まない。
+- `results/<dataset ID>/` の `agurim-ipv4-tcp-udp-v4` と Web12 の保存済み
+  `<方式>/sizes/` を使う。方式ごとに `top24-service-port-v3-web12-byte/` にある再集計版を
+  優先し、なければ `top24-service-port-v3-web12/` を読む。volume、flow_count、
+  top24_flow、top24_packet の4方式は必須で、top24_byte は保存済みなら含める。
+  4方式の Prefix 集合、基準 manifest、canonical CSV、クラス規則、サービス判定規則を
+  web-flow-anatomy と同じ固定 SHA-256 で確認する。上位 /24 は保存済みの順位・基準・
+  入力のハッシュも照合する。選定台帳・所属 ID の照合履歴は主解析の記録を使う。
+- ハッシュ確認後、CSV を既定25万行ずつ（`--chunksize` で変更可）1回解析する。
+  共通 CIDR は1回集計し、除外なしの3 CSV の全列を方式ごとに保存済み Phase 2 と照合する。
+  Overall・各 Prefix とそれぞれの全クラスで「除外前＝除外後＋除外件数」を検算する。
+  不一致なら公開せず停止する。既存の出力先は上書きしない。
+- 所要時間は SSD で CSV 照合・集計に MAWI 約15〜45分、CAIDA 約1〜3時間を想定する。
+  [既存集計の実績](caida-ingest.md)とフロー数からの概算で、この処理の実測値ではない。
+  `--pcap` では別に入力ハッシュ確認と全パケットの走査が必要になる。毎秒20万〜40万件なら
+  1億件ごとに約4〜8分、CAIDA の約74億件で約5〜10時間を加える。
+  新しい度数表の行数は除外前以下。追加の空きは入力各方式の `sizes/` の合計に
+  100 MiB の余裕を足した量を目安とし、MAWI 1 GiB、CAIDA 2 GiB 程度を見込む。
+  展開済み PCAP やフローのコピーは作らない。任意の描画分は別途必要。
+
+#### 出力と解釈
+
+`results/<dataset ID>/top24-service-port-v3-web12-unestablished-excluded-v1/` 以下に出力する。
+`<方式>/sizes/` は除外後の Phase 2 bundle。比較 CSV の `overall_ipv4` は方式欄が空の共通行で、
+Prefix は方式と CIDR の組で識別する。
+
+| ファイル | 内容 |
+| --- | --- |
+| `exclusion_summary.csv` | 除外前後・除外分のフロー数とパケット数、各除外率（除外分÷除外前）、前後の1パケット割合、`empty_after` |
+| `exclusion_by_class.csv` | 0件のクラスも含む12クラスの除外前後と除外分のフロー数 |
+| `before_after_ks.csv` | 各 Prefix の前後のフロー数、調整前と調整後の D と x*（`_before` は保存値、`_after` は再計算値）。`decrease_original` と `decrease_adjusted` はそれぞれ除外前の D − 除外後の D |
+| `edge_cases.csv` | Overall 全体（`all`）と各クラスで、除外分の開始後10秒以内の開始、終了前10秒以内の終了、両方に該当する RST のみのフロー、残存 TCP のうち SYN・RST なしの1パケット、差し引きが負になる TCP を計数。10秒ちょうどを含む |
+| `summary.json` | 入出力・規則・Prefix 集合のハッシュ、定義、観測区間、コードのハッシュと Git commit・未コミット変更の有無、方式別照合と検算結果。Prefix 集合は web-flow-anatomy と同じ方法で全採用方式をまとめてハッシュする |
+
+D の減少量は正なら差が縮小し、負なら拡大したことを表す。Overall と Prefix の両方が変わり、
+最大差位置も動き得るため、因果的な寄与率には換算できない。UDP の確立状態は扱わない。
+SYN も RST も付かない ACK だけの通信は残る。1パケットの診断列は ACK フラグを要求しない。
+区間の端や片方向観測では接続の一部しか見えず、実際は確立した接続も除外し得る。
+SYN と RST が同じパケットに付くと二重に引かれ、通常パケットと相殺して差が0になる場合もある。
+診断件数は誤判定の可能性を点検する目安であり、誤判定件数そのものは分からない。
+
+既存ダッシュボードで除外後だけを描画する例（CAIDA では `DATASET` を置き換える）。
+
+```bash
+DATASET=202604081400
+OUT="results/$DATASET/top24-service-port-v3-web12-unestablished-excluded-v1"
+inputs=()
+for method in volume flow_count top24_flow top24_packet top24_byte; do
+  if [[ -d "$OUT/$method/sizes" ]]; then inputs+=(--input "$OUT/$method/sizes"); fi
+done
+uv run python -m mawi_global_analysis.traffic_class_size render "${inputs[@]}" \
+  --traffic-class web --output "$OUT/size-report"
+```
+
 ### 保存済み bundle のダッシュボード
 
 [4方式の `render` コマンド](ranked-prefix-selection.md#両pcで実行する共通コマンド)は、保存済み Phase 2 bundle だけで実行できる。`index.html` をローカルブラウザで

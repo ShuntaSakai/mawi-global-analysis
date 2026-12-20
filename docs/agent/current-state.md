@@ -246,3 +246,19 @@ last packet timestamps in file order from the SHA-256-verified baseline input
 (post-MPLS decapsulation for CAIDA). The explicit JSON workflow retains its
 half-open 900-second window. Neither mode estimates bounds from flow rows.
 See [definitions and Linux commands](../guide/web-flow-anatomy.md).
+
+## Web12 Phase 2 TCP exclusion supplement
+
+`mawi_global_analysis.web12_exclusion` keeps the main Web12 analysis unfiltered
+and reuses its saved Native Prefixes for the four required methods plus
+`top24_byte` when available. It removes only IPv4 TCP flows satisfying
+`packet_count - syn_count - rst_count == 0` from both Overall and each Prefix.
+UDP and negative remainders stay. Every nonempty Prefix is evaluated. Empty
+Prefixes retain counts and blank KS fields.
+
+The supplement checks the unfiltered recount against all three saved Phase 2
+CSVs and reconciles removed and retained flows per population and class.
+It publishes separate renderable bundles, before/after tables, boundary
+diagnostics and provenance. Only synthetic fixtures have been verified for
+this condition. The Linux runs and interpretation remain pending.
+See the [Web12 supplement guide](../guide/traffic-class.md#web12-の補助条件未確立-tcp-フローの除外).
